@@ -1,0 +1,61 @@
+# phone-control
+
+An MCP server that lets an agent see and control real iPhones and Android phones. Nothing is installed on the phone: no WebDriverAgent, no signing, no root.
+
+## Requirements
+
+- Python 3.11 or later
+- **iPhone:** iOS 27 or later, connected by USB, trusted and in Developer Mode, with the developer disk image mounted (Xcode does this when it prepares the phone)
+- **Android:** USB debugging turned on, and `adb` on the `PATH` or in the Android SDK folder. Emulators work too
+
+## Install
+
+```sh
+python3.13 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+claude mcp add --scope user phone-control -- "$PWD/.venv/bin/phone-control"
+```
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_devices` | Lists the connected phones |
+| `read_screen` | Lists visible elements with their labels, ids, values and positions |
+| `screenshot` | Takes a picture of the screen |
+| `tap`, `tap_point` | Taps an element or a position; `hold` makes it a long press |
+| `scroll`, `drag` | Scrolls, or drags between two positions |
+| `type_text` | Types into the focused field, accents included |
+| `press_button` | Home, lock, volume, and back on Android |
+| `launch_app`, `list_apps` | Opens an app, or lists the installed ones |
+
+With one phone connected, tools use it automatically. With several, pass `device`.
+
+If an app crashes during an action, the tool returns an error with a summary of the crash.
+
+## How it works
+
+| Job | iPhone | Android |
+|---|---|---|
+| Connection | A tunnel inside the server, from [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) | `adb` |
+| Reading the screen | `axAuditDaemon.remoteAXService` | `uiautomator dump` |
+| Touches and buttons | `coredevice.hid.indigo` | `input` |
+| Typing | Clipboard, then ⌘V from a virtual keyboard | `input text`, or clipboard and paste for text beyond ASCII |
+| Screenshots | `coredevice.screencaptureservice` | `screencap` |
+
+## Limits
+
+- Typing can briefly replace the phone's clipboard. Text is put back afterwards, but a copied image is lost.
+- Face ID, fingerprints and passcodes still need a person.
+- **iPhone:** relies on private Apple services, so an iOS update can break it. Portrait only. Typing interrupts the camera. Several iPhones take turns rather than running at once.
+- **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
+
+## Development
+
+`.venv/bin/python -m pytest` covers the screen and crash decoders and needs no phone.
+
+`phone_control/clipboard.jar` is built from `android-helper/Clipboard.java` by `android-helper/build.sh`, which needs a JDK and the Android SDK.
+
+## License
+
+GPL-3.0-or-later, the same as pymobiledevice3. See [LICENSE](LICENSE).

@@ -1,0 +1,23 @@
+[project]
+name = "phone-control"
+version = "0.1.0"
+description = "MCP server that drives real iPhones and Android phones, with nothing installed on them"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "pillow",
+    "pymobiledevice3>=11.84,<12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+phone-control = "phone_control.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
