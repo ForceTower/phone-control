@@ -38,6 +38,7 @@ TREE_TIMEOUT = 15
 TREE_QUIET = 0.3
 GOODBYE_TIMEOUT = 1.5
 SETTLE_AFTER_INPUT = 0.6
+LAUNCH_READS = 2
 PASTE_SETTLE = 0.5
 PROCESS_CHECK_TIMEOUT = 2
 CRASH_REPORT_TIMEOUT = 5
@@ -134,8 +135,17 @@ class IPhone:
     async def launch_app(self, app: str, restart: bool) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
             async with AppServiceService(rsd) as apps:
-                await apps.launch_application(app, kill_existing=restart)
-            return await _settled_screen(rsd)
+                launched = await apps.launch_application(app, kill_existing=restart)
+            pid = launched["processToken"]["processIdentifier"]
+            for _ in range(LAUNCH_READS):
+                screen = await _settled_screen(rsd)
+                if screen.pid in (pid, None):
+                    return screen
+            await _raise_if_exited(rsd, pid, app)
+            raise PhoneError(
+                f"{app} was started but is not in front. The iPhone may be locked, or something else is on top. "
+                f"The screen now:\n{screen.describe()}"
+            )
 
         return await self._run(operation)
 
@@ -194,10 +204,15 @@ class IPhone:
 
 async def _read_screen(rsd: RemoteServiceDiscoveryService) -> Screen:
     screen = await _fetch_screen(rsd)
-    if screen.pid is not None and await _has_exited(rsd, screen.pid):
-        report = await _crash_report(rsd, screen.pid)
-        raise PhoneError(f"{screen.app or 'The app'} closed unexpectedly.\n{report or 'No crash report was found.'}")
+    if screen.pid is not None:
+        await _raise_if_exited(rsd, screen.pid, screen.app or "The app")
     return screen
+
+
+async def _raise_if_exited(rsd: RemoteServiceDiscoveryService, pid: int, name: str) -> None:
+    if await _has_exited(rsd, pid):
+        report = await _crash_report(rsd, pid)
+        raise PhoneError(f"{name} closed unexpectedly.\n{report or 'No crash report was found.'}")
 
 
 async def _has_exited(rsd: RemoteServiceDiscoveryService, pid: int) -> bool:

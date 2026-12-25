@@ -43,6 +43,7 @@ Everything is in `phone_control/`.
 - Indigo touches take fractions of the panel in its native portrait orientation. They need no media stream, but the virtual keyboard does (`touch_session`).
 - Text is pasted because key codes follow the phone's keyboard layout and break accents.
 - Touches are fire-and-forget. A dropped one raises nothing, so check the screen afterwards.
+- Launching an app succeeds even when the phone is locked, so `launch_app` checks that the pid it started is the one on screen.
 - Reading the screen runs the app's accessibility code and can crash it, and the tree still arrives looking normal. `_read_screen` therefore checks that the app's pid is still running. If that check itself fails, the read must still succeed.
 
 ## Android
