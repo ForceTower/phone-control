@@ -128,7 +128,11 @@ class AndroidPhone:
             fresh = "-S --activity-clear-task " if restart else ""
             await self._shell(f"am start -W {fresh}-n {shlex.quote(activity)}")
 
-        return await self._perform(action)
+        screen = await self._perform(action)
+        # An app may open another app's screen, so a different package alone is not a failure.
+        if screen.app != app and await self._is_locked():
+            raise PhoneError(f"{app} was started but is not in front, because the phone is locked or its screen is off.")
+        return screen
 
     async def list_apps(self) -> dict[str, str]:
         query = "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
@@ -159,6 +163,12 @@ class AndroidPhone:
         if "Awake" not in await self._shell("dumpsys power | grep mWakefulness="):
             raise PhoneError("The phone's screen is off. Wake it with press_button lock.")
         raise PhoneError(f"The screen could not be read, so take a screenshot instead. Android said: {output.strip()[:300]}")
+
+    async def _is_locked(self) -> bool:
+        state = await self._shell("dumpsys power | grep mWakefulness=; dumpsys window policy")
+        if "mWakefulness=Awake" not in state:
+            return True
+        return bool(re.search(r"^\s*showing=true", state, re.MULTILINE)) and "occluded=true" not in state
 
     async def _press_point(self, x: float, y: float, hold: float) -> None:
         await self._swipe(x, y, x, y, hold)

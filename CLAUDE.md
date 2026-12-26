@@ -52,6 +52,7 @@ Everything is in `phone_control/`.
 - `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through `clipboard.jar`, run with `app_process` from `/data/local/tmp`.
 - An empty text field reports its hint as its text.
 - `am start -S` can leave another app's screen on top of the task, so restarting also needs `--activity-clear-task`.
+- `am start` succeeds while the phone is locked, so `launch_app` checks the lock state when another package is on screen.
 - Crashes come from logcat's crash buffer, read from the time the action started.
 
 ## Testing on a phone
