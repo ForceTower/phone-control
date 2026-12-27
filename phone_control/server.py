@@ -26,6 +26,7 @@ phones = Phones()
 
 DeviceId = Annotated[str | None, Field(description="Id from list_devices; only needed with several phones")]
 Hold = Annotated[float, Field(ge=0.05, le=5, description="Seconds to hold; about 1 is a long press")]
+Times = Annotated[int, Field(ge=1, le=3, description="How many quick taps; 2 is a double tap")]
 
 
 @server.tool(annotations=READ_ONLY)
@@ -47,15 +48,15 @@ async def screenshot(device: DeviceId = None) -> Image:
 
 
 @server.tool()
-async def tap(target: str, hold: Hold = 0.05, device: DeviceId = None) -> str:
+async def tap(target: str, hold: Hold = 0.05, times: Times = 1, device: DeviceId = None) -> str:
     """Tap the element with this id or label."""
-    return (await (await phones.get(device)).tap(target, hold)).describe()
+    return (await (await phones.get(device)).tap(target, hold, times)).describe()
 
 
 @server.tool()
-async def tap_point(x: float, y: float, hold: Hold = 0.05, device: DeviceId = None) -> str:
+async def tap_point(x: float, y: float, hold: Hold = 0.05, times: Times = 1, device: DeviceId = None) -> str:
     """Tap a position on the screen."""
-    return (await (await phones.get(device)).tap_point(x, y, hold)).describe()
+    return (await (await phones.get(device)).tap_point(x, y, hold, times)).describe()
 
 
 @server.tool()
@@ -73,7 +74,9 @@ async def drag(
     duration: Annotated[float, Field(ge=0.1, le=5)] = 0.4,
     device: DeviceId = None,
 ) -> str:
-    """Drag from one position to another, for sliders, sheets and custom gestures."""
+    """Drag from one position to another, for sliders, sheets and custom gestures.
+
+    Start at the very top or bottom of the screen for system swipes, such as going Home or opening notifications."""
     return (await (await phones.get(device)).drag(from_x, from_y, to_x, to_y, duration)).describe()
 
 

@@ -8,6 +8,9 @@ from pymobiledevice3.dtx_service_provider import DtxServiceProvider
 from pymobiledevice3.remote.core_device.app_service import AppServiceService
 from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
 from pymobiledevice3.remote.core_device.hid_service import (
+    DIGITIZER_EDGE_BOTTOM,
+    DIGITIZER_EDGE_NONE,
+    DIGITIZER_EDGE_TOP,
     HID_BUTTON_STATE_DOWN,
     HID_BUTTON_STATE_UP,
     KEY_A,
@@ -32,6 +35,9 @@ from phone_control.screen import SCROLL_STROKES, PhoneError, Screen
 
 CONSUMER_PAGE = 0x0C
 BUTTONS = {"home": 0x40, "lock": 0x30, "volume_up": 0xE9, "volume_down": 0xEA}
+
+SYSTEM_EDGE = 10
+MULTI_TAP_GAP = 0.1
 
 OPERATION_TIMEOUT = 40
 TREE_TIMEOUT = 15
@@ -68,17 +74,17 @@ class IPhone:
     async def screenshot(self) -> bytes:
         return await self._run(_screenshot)
 
-    async def tap(self, target: str, hold: float) -> Screen:
+    async def tap(self, target: str, hold: float, times: int) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
             element = (await _read_screen(rsd)).pick(target)
-            await _tap(rsd, *element.point, hold)
+            await _tap(rsd, *element.point, hold, times)
             return await _settled_screen(rsd)
 
         return await self._run(operation)
 
-    async def tap_point(self, x: float, y: float, hold: float) -> Screen:
+    async def tap_point(self, x: float, y: float, hold: float, times: int) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
-            await _tap(rsd, x, y, hold)
+            await _tap(rsd, x, y, hold, times)
             return await _settled_screen(rsd)
 
         return await self._run(operation)
@@ -89,7 +95,7 @@ class IPhone:
             start = _fraction(x1, y1, width, height)
             end = _fraction(x2, y2, width, height)
             async with IndigoHIDService(rsd) as hid:
-                await hid.drag(*start, *end, duration=duration)
+                await hid.drag(*start, *end, duration=duration, edge=_system_edge(y1, height))
             return await _settled_screen(rsd)
 
         return await self._run(operation)
@@ -305,10 +311,20 @@ def _fraction(x: float, y: float, width: float, height: float) -> tuple[float, f
     return x / width, y / height
 
 
-async def _tap(rsd: RemoteServiceDiscoveryService, x: float, y: float, hold: float) -> None:
+def _system_edge(y: float, height: float) -> int:
+    # iOS ignores system swipes, such as going Home, unless the touch is marked as starting at an edge.
+    if y <= SYSTEM_EDGE:
+        return DIGITIZER_EDGE_TOP
+    return DIGITIZER_EDGE_BOTTOM if y >= height - SYSTEM_EDGE else DIGITIZER_EDGE_NONE
+
+
+async def _tap(rsd: RemoteServiceDiscoveryService, x: float, y: float, hold: float, times: int) -> None:
     point = _fraction(x, y, *await _screen_size(rsd))
     async with IndigoHIDService(rsd) as hid:
-        await hid.tap(*point, hold=hold)
+        for tap in range(times):
+            if tap:
+                await asyncio.sleep(MULTI_TAP_GAP)
+            await hid.tap(*point, hold=hold)
 
 
 @contextlib.asynccontextmanager

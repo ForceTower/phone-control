@@ -23,8 +23,8 @@ claude mcp add --scope user phone-control -- "$PWD/.venv/bin/phone-control"
 | `list_devices` | Lists the connected phones |
 | `read_screen` | Lists visible elements with their labels, ids, values and positions |
 | `screenshot` | Takes a picture of the screen |
-| `tap`, `tap_point` | Taps an element or a position; `hold` makes it a long press |
-| `scroll`, `drag` | Scrolls, or drags between two positions |
+| `tap`, `tap_point` | Taps an element or a position; `hold` makes it a long press, and `times=2` a double tap |
+| `scroll`, `drag` | Scrolls, or drags between two positions. Dragging from the top or bottom edge does system swipes, such as going Home |
 | `type_text` | Types into the focused field, accents included |
 | `press_button` | Home, lock, volume, and back on Android |
 | `launch_app`, `list_apps` | Opens an app, or lists the installed ones |
@@ -47,6 +47,7 @@ If an app crashes during an action, the tool returns an error with a summary of 
 
 - Typing can briefly replace the phone's clipboard. Text is put back afterwards, but a copied image is lost.
 - Face ID, fingerprints and passcodes still need a person.
+- There are no two-finger gestures, such as pinch.
 - **iPhone:** relies on private Apple services, so an iOS update can break it. Portrait only. Typing interrupts the camera. Several iPhones take turns rather than running at once.
 - **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
 

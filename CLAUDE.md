@@ -41,6 +41,7 @@ Everything is in `phone_control/`.
 - A tap point of (-1, -1) means the element is covered.
 - Row labels are merged, as in "Wi-Fi, HomeNetwork", so prefer identifiers.
 - Indigo touches take fractions of the panel in its native portrait orientation. They need no media stream, but the virtual keyboard does (`touch_session`).
+- System swipes only work when the touch is marked with the edge it starts from; `_system_edge` does this for drags. An app's own swipe back from the left edge needs no mark.
 - Text is pasted because key codes follow the phone's keyboard layout and break accents.
 - Touches are fire-and-forget. A dropped one raises nothing, so check the screen afterwards.
 - Launching an app succeeds even when the phone is locked, so `launch_app` checks that the pid it started is the one on screen.

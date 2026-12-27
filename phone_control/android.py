@@ -19,6 +19,7 @@ ENTER = 66
 DELETE = 67
 PASTE = 279
 SELECT_ALL = "input keycombination 113 29"
+MULTI_TAP_GAP = "; sleep 0.05; "
 
 COMMAND_TIMEOUT = 30
 SETTLE_AFTER_INPUT = 0.3
@@ -71,21 +72,22 @@ class AndroidPhone:
 
     async def read_screen(self) -> Screen:
         async with self._lock:
-            return await self._read()
+            return await self._read_checked(await self._now())
 
     async def screenshot(self) -> bytes:
         async with self._lock:
             png = await run_adb("-s", self._serial, "exec-out", "screencap -p")
             return scaled_jpeg(png[png.index(b"\x89PNG") :], await self._scale())
 
-    async def tap(self, target: str, hold: float) -> Screen:
+    async def tap(self, target: str, hold: float, times: int) -> Screen:
         async def action() -> None:
-            await self._press_point(*(await self._read()).pick(target).point, hold)
+            x, y = (await self._read()).pick(target).point
+            await self._swipe(x, y, x, y, hold, times)
 
         return await self._perform(action)
 
-    async def tap_point(self, x: float, y: float, hold: float) -> Screen:
-        return await self._perform(lambda: self._press_point(x, y, hold))
+    async def tap_point(self, x: float, y: float, hold: float, times: int) -> Screen:
+        return await self._perform(lambda: self._swipe(x, y, x, y, hold, times))
 
     async def drag(self, x1: float, y1: float, x2: float, y2: float, duration: float) -> Screen:
         return await self._perform(lambda: self._swipe(x1, y1, x2, y2, duration))
@@ -145,11 +147,17 @@ class AndroidPhone:
 
     async def _perform(self, action: Callable[[], Awaitable[None]]) -> Screen:
         async with self._lock:
-            started = (await self._shell("date +%s.%N")).strip()[:14]
+            started = await self._now()
             await action()
             await asyncio.sleep(SETTLE_AFTER_INPUT)
-            screen = await self._read()
-            log = await self._shell(f"logcat -b crash -d -v raw -T {started}")
+            return await self._read_checked(started)
+
+    async def _now(self) -> str:
+        return (await self._shell("date +%s.%N")).strip()[:14]
+
+    async def _read_checked(self, started: str) -> Screen:
+        screen = await self._read()
+        log = await self._shell(f"logcat -b crash -d -v raw -T {started}")
         if crash := describe_logcat_crash(log):
             raise PhoneError(f"{crash}\n\nThe screen now:\n{screen.describe()}")
         return screen
@@ -170,17 +178,14 @@ class AndroidPhone:
             return True
         return bool(re.search(r"^\s*showing=true", state, re.MULTILINE)) and "occluded=true" not in state
 
-    async def _press_point(self, x: float, y: float, hold: float) -> None:
-        await self._swipe(x, y, x, y, hold)
-
-    async def _swipe(self, x1: float, y1: float, x2: float, y2: float, duration: float) -> None:
+    async def _swipe(self, x1: float, y1: float, x2: float, y2: float, duration: float, times: int = 1) -> None:
         width, height = await self._size()
         for x, y in ((x1, y1), (x2, y2)):
             if not (0 <= x <= width and 0 <= y <= height):
                 raise PhoneError(f"({x:.0f}, {y:.0f}) is outside the {width:.0f}x{height:.0f} screen.")
         scale = await self._scale()
         points = " ".join(str(round(value * scale)) for value in (x1, y1, x2, y2))
-        await self._shell(f"input swipe {points} {round(duration * 1000)}")
+        await self._shell(MULTI_TAP_GAP.join([f"input swipe {points} {round(duration * 1000)}"] * times))
 
     async def _scale(self) -> float:
         return int(re.findall(r"density: (\d+)", await self._shell("wm density"))[-1]) / 160
