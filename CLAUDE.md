@@ -1,6 +1,6 @@
 # phone-control
 
-MCP server that drives real phones: iPhones (iOS 27+, USB) through private CoreDevice services using pymobiledevice3, and Android through `adb`. See README.md for setup, tools and user-facing limits.
+MCP server that drives real phones: iPhones and iPads (iOS 27+, USB) through private CoreDevice services using pymobiledevice3, and Android through `adb`. See README.md for setup, tools and user-facing limits.
 
 ## Commands
 
@@ -21,6 +21,7 @@ Everything is in `phone_control/`.
 - `devices.py`: finds phones and picks the one a call is for.
 - `ios.py`, `android.py`: `IPhone` and `AndroidPhone`, with the same public methods. A new tool needs both.
 - `ios_screen.py`, `android_screen.py`: decode each platform's format into the shared `Screen`. Pure, no I/O.
+- `ios_panel.py`: converts between positions on screen and on the upright device. Pure, no I/O.
 - `screen.py`: `Screen`, `Element`, target matching and `PhoneError`.
 - `crash.py`: summarises `.ips` reports and logcat crashes. Pure, no I/O.
 
@@ -40,10 +41,14 @@ Everything is in `phone_control/`.
 - Attributes are numbered: 33 label, 25 identifier, 53 value, 21 frame, 112 tap point, 77 traits. These were worked out by observation, not from Apple documentation.
 - A tap point of (-1, -1) means the element is covered.
 - Row labels are merged, as in "Wi-Fi, HomeNetwork", so prefer identifiers.
-- Indigo touches take fractions of the panel in its native portrait orientation. They need no media stream, but the virtual keyboard does (`touch_session`).
-- System swipes only work when the touch is marked with the edge it starts from; `_system_edge` does this for drags. An app's own swipe back from the left edge needs no mark.
+- Indigo touches take fractions of the upright device, however it is held. They need no media stream, but the virtual keyboard does (`touch_session`).
+- `ios_panel.py` handles orientation. An iPad's panel is mounted sideways, so `currentOrientation` alone does not say how it is held; add `nativeOrientation`.
+- Apps report positions as drawn. The system's own screens (Home Screen, Dock, Control Center) have an empty app name and report upright positions, so `Panel.align` turns them.
+- Home Screen widgets belong to another process and give positions relative to themselves, so they are left out.
+- System swipes only work when the touch is marked with the edge it starts from, counted on the upright device. An app's own swipe back from the left edge needs no mark.
+- To test orientations, use `xcrun devicectl device orientation set`, with rotation unlocked. The screen can take seconds to turn, so wait for the panel's `turn` to change.
 - Text is pasted because key codes follow the phone's keyboard layout and break accents.
-- Touches are fire-and-forget. A dropped one raises nothing, so check the screen afterwards.
+- Touches are fire-and-forget. A dropped one raises nothing, so check the screen afterwards. iOS swallows taps right next to a floating bar, even at the tap point it reports; scroll the element clear of it.
 - Launching an app succeeds even when the phone is locked, so `launch_app` checks that the pid it started is the one on screen.
 - Reading the screen runs the app's accessibility code and can crash it, and the tree still arrives looking normal. `_read_screen` therefore checks that the app's pid is still running. If that check itself fails, the read must still succeed.
 

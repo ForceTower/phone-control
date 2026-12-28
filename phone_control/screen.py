@@ -47,7 +47,7 @@ class Screen:
     pid: int | None = None
 
     def describe(self) -> str:
-        lines = [f"App: {self.app or 'unknown'}"]
+        lines = [f"App: {self.app or 'none, this is a system screen such as the Home Screen'}"]
         if not self.complete:
             lines.append("The screen was still changing, so identifiers may be missing.")
         if not self.elements:

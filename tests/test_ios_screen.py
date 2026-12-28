@@ -46,6 +46,9 @@ def push(*nodes):
             values[21] = archive.add({"NS.special": 3, "NS.rectval": archive.add(node["frame"])})
         if "point" in node:
             values[112] = archive.add({"NS.special": 1, "NS.pointval": archive.add(node["point"])})
+        if "owner" in node:
+            data = archive.add({"NS.data": node["owner"].to_bytes(4, "little") + bytes(16)})
+            values[60] = archive.mapping({"ElementData": data})
         values[77] = archive.add(node.get("traits", 0))
         entries.append(archive.add({"associatedRequestType": 5, "resultData": archive.mapping(values)}))
     result = archive.mapping({"treeDump": archive.array(entries), "treeDumpType": archive.add(1)})
@@ -102,6 +105,16 @@ def test_fractional_frames():
 
 def test_elements_without_a_visible_frame_are_skipped():
     assert parse_screen(push(APP, {"label": "x"}, {"label": "y", "frame": "{{0, 0}, {0, 0}}"})).elements == ()
+
+
+def test_widget_contents_are_skipped_on_the_home_screen_only():
+    icon = {"label": "Photos", "frame": "{{0, 0}, {60, 60}}", "point": "{30, 30}", "owner": 1}
+    widget = {"label": "Play", "frame": "{{0, 0}, {60, 60}}", "point": "{30, 30}", "owner": 2}
+
+    home = parse_screen(push({**APP, "label": " "}, icon, widget))
+    assert home.app == ""
+    assert [e.label for e in home.elements] == ["Photos"]
+    assert [e.label for e in parse_screen(push(APP, icon, widget)).elements] == ["Photos", "Play"]
 
 
 def test_covered_elements_are_skipped():

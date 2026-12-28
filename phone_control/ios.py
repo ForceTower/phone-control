@@ -8,9 +8,6 @@ from pymobiledevice3.dtx_service_provider import DtxServiceProvider
 from pymobiledevice3.remote.core_device.app_service import AppServiceService
 from pymobiledevice3.remote.core_device.device_info import DeviceInfoService, select_display
 from pymobiledevice3.remote.core_device.hid_service import (
-    DIGITIZER_EDGE_BOTTOM,
-    DIGITIZER_EDGE_NONE,
-    DIGITIZER_EDGE_TOP,
     HID_BUTTON_STATE_DOWN,
     HID_BUTTON_STATE_UP,
     KEY_A,
@@ -29,6 +26,7 @@ from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 from pymobiledevice3.services.crash_reports import CrashReportsManager
 
 from phone_control.crash import describe_crash
+from phone_control.ios_panel import Panel
 from phone_control.ios_screen import parse_screen
 from phone_control.picture import scaled_jpeg
 from phone_control.screen import SCROLL_STROKES, PhoneError, Screen
@@ -36,7 +34,6 @@ from phone_control.screen import SCROLL_STROKES, PhoneError, Screen
 CONSUMER_PAGE = 0x0C
 BUTTONS = {"home": 0x40, "lock": 0x30, "volume_up": 0xE9, "volume_down": 0xEA}
 
-SYSTEM_EDGE = 10
 MULTI_TAP_GAP = 0.1
 
 OPERATION_TIMEOUT = 40
@@ -91,20 +88,17 @@ class IPhone:
 
     async def drag(self, x1: float, y1: float, x2: float, y2: float, duration: float) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
-            width, height = await _screen_size(rsd)
-            start = _fraction(x1, y1, width, height)
-            end = _fraction(x2, y2, width, height)
-            async with IndigoHIDService(rsd) as hid:
-                await hid.drag(*start, *end, duration=duration, edge=_system_edge(y1, height))
+            await _drag(rsd, await _panel(rsd), x1, y1, x2, y2, duration)
             return await _settled_screen(rsd)
 
         return await self._run(operation)
 
     async def scroll(self, direction: str) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
-            await _screen_size(rsd)
-            async with IndigoHIDService(rsd) as hid:
-                await hid.drag(*SCROLL_STROKES[direction], duration=0.4)
+            panel = await _panel(rsd)
+            x1, y1, x2, y2 = SCROLL_STROKES[direction]
+            width, height = panel.width, panel.height
+            await _drag(rsd, panel, x1 * width, y1 * height, x2 * width, y2 * height, 0.4)
             return await _settled_screen(rsd)
 
         return await self._run(operation)
@@ -212,7 +206,7 @@ async def _read_screen(rsd: RemoteServiceDiscoveryService) -> Screen:
     screen = await _fetch_screen(rsd)
     if screen.pid is not None:
         await _raise_if_exited(rsd, screen.pid, screen.app or "The app")
-    return screen
+    return (await _panel(rsd)).align(screen)
 
 
 async def _raise_if_exited(rsd: RemoteServiceDiscoveryService, pid: int, name: str) -> None:
@@ -295,31 +289,20 @@ async def _display(rsd: RemoteServiceDiscoveryService) -> dict[str, Any]:
         return select_display(await info.get_display_info())
 
 
-async def _screen_size(rsd: RemoteServiceDiscoveryService) -> tuple[float, float]:
-    display = await _display(rsd)
-    # Touches use the panel's own orientation, so on a turned screen they would land elsewhere.
-    if display.get("currentOrientation") != "rot0":
-        raise PhoneError("The screen is rotated. Turn the iPhone to portrait first.")
-    mode = display["currentMode"]
-    width, height = mode["size"]
-    return width / mode["preferredUIScale"], height / mode["preferredUIScale"]
+async def _panel(rsd: RemoteServiceDiscoveryService) -> Panel:
+    return Panel.from_display(await _display(rsd))
 
 
-def _fraction(x: float, y: float, width: float, height: float) -> tuple[float, float]:
-    if not (0 <= x <= width and 0 <= y <= height):
-        raise PhoneError(f"({x:.0f}, {y:.0f}) is outside the {width:.0f}x{height:.0f} screen.")
-    return x / width, y / height
-
-
-def _system_edge(y: float, height: float) -> int:
-    # iOS ignores system swipes, such as going Home, unless the touch is marked as starting at an edge.
-    if y <= SYSTEM_EDGE:
-        return DIGITIZER_EDGE_TOP
-    return DIGITIZER_EDGE_BOTTOM if y >= height - SYSTEM_EDGE else DIGITIZER_EDGE_NONE
+async def _drag(
+    rsd: RemoteServiceDiscoveryService, panel: Panel, x1: float, y1: float, x2: float, y2: float, duration: float
+) -> None:
+    start, end = panel.touch(x1, y1), panel.touch(x2, y2)
+    async with IndigoHIDService(rsd) as hid:
+        await hid.drag(*start, *end, duration=duration, edge=panel.system_edge(y1))
 
 
 async def _tap(rsd: RemoteServiceDiscoveryService, x: float, y: float, hold: float, times: int) -> None:
-    point = _fraction(x, y, *await _screen_size(rsd))
+    point = (await _panel(rsd)).touch(x, y)
     async with IndigoHIDService(rsd) as hid:
         for tap in range(times):
             if tap:

@@ -1,11 +1,11 @@
 # phone-control
 
-An MCP server that lets an agent see and control real iPhones and Android phones. Nothing is installed on the phone: no WebDriverAgent, no signing, no root.
+An MCP server that lets an agent see and control real iPhones, iPads and Android phones. Nothing is installed on the phone: no WebDriverAgent, no signing, no root.
 
 ## Requirements
 
 - Python 3.11 or later
-- **iPhone:** iOS 27 or later, connected by USB, trusted and in Developer Mode, with the developer disk image mounted (Xcode does this when it prepares the phone)
+- **iPhone and iPad:** iOS or iPadOS 27 or later, connected by USB, trusted and in Developer Mode, with the developer disk image mounted (Xcode does this when it prepares the device). "Enable UI Automation" can stay off
 - **Android:** USB debugging turned on, and `adb` on the `PATH` or in the Android SDK folder. Emulators work too
 
 ## Install
@@ -48,7 +48,7 @@ If an app crashes during an action, the tool returns an error with a summary of 
 - Typing can briefly replace the phone's clipboard. Text is put back afterwards, but a copied image is lost.
 - Face ID, fingerprints and passcodes still need a person.
 - There are no two-finger gestures, such as pinch.
-- **iPhone:** relies on private Apple services, so an iOS update can break it. Portrait only. Typing interrupts the camera. Several iPhones take turns rather than running at once.
+- **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. Several devices take turns rather than running at once. The contents of Home Screen widgets are not listed; use `screenshot`.
 - **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
 
 ## Development

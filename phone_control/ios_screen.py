@@ -13,6 +13,7 @@ VALUE = "53"
 FRAME = "21"
 TAP_POINT = "112"
 TRAITS = "77"
+TOKEN = "60"
 
 NOT_ENABLED = 1 << 8
 SELECTED = 1 << 3
@@ -48,12 +49,22 @@ def parse_screen(payload: bytes) -> Screen | None:
 
     complete = any(TAP_POINT in node for node in nodes)
     app, *rest = nodes or [{}]
+    name = archive.text(app.get(LABEL)).strip()
+    if not name:
+        # Widgets on the Home Screen give positions relative to themselves, so taps on them would miss.
+        rest = [node for node in rest if _owner(archive, node) in (pid, None)]
     return Screen(
-        app=archive.text(app.get(LABEL)),
+        app=name,
         elements=tuple(element for node in rest if (element := _element(archive, node))),
         complete=complete,
         pid=pid,
     )
+
+
+def _owner(archive: "_Archive", node: dict[str, Any]) -> int | None:
+    token = archive.mapping(node.get(TOKEN))
+    data = archive.data(token.get("ElementData"))
+    return int.from_bytes(data[:4], "little") if data else None
 
 
 def _element(archive: "_Archive", node: dict[str, Any]) -> Element | None:
@@ -107,6 +118,12 @@ class _Archive:
         while isinstance(value, dict):
             value = self.resolve(value.get("NSString", value.get("NS.string")))
         return "" if value is None else str(value)
+
+    def data(self, value: Any) -> bytes:
+        value = self.resolve(value)
+        if isinstance(value, dict):
+            value = self.resolve(value.get("NS.data"))
+        return value or b""
 
     def numbers(self, value: Any) -> tuple[float, ...]:
         value = self.resolve(value)

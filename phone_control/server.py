@@ -10,7 +10,7 @@ from pydantic import Field
 from phone_control.devices import Phones
 from phone_control.devices import list_devices as find_devices
 
-INSTRUCTIONS = """Drives real iPhones and Android phones connected to this computer.
+INSTRUCTIONS = """Drives real iPhones, iPads and Android phones connected to this computer.
 Start with read_screen: it is text, and gives each element's label, id and position.
 Prefer tap with an id or label. Use screenshot and tap_point only for things read_screen does not list.
 Positions are in points from the top left, and match pixels in the screenshot.
