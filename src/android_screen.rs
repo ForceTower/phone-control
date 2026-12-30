@@ -29,7 +29,7 @@ pub fn parse_dump(output: &str, scale: f64) -> Option<Screen> {
         })
         .collect();
     let app = nodes.first().map(|node| attribute(node, "package").to_owned()).unwrap_or_default();
-    Some(Screen { app, elements, complete: true, pid: None })
+    Some(Screen { app, elements, complete: true, ..Screen::default() })
 }
 
 fn element(node: &Node, point: (f64, f64)) -> Element {

@@ -65,7 +65,7 @@ fn parse_screen(payload: &[u8]) -> Option<Screen> {
         .filter(|node| !app.is_empty() || archive.owner(node).is_none_or(|owner| Some(owner) == pid))
         .filter_map(|node| archive.element(&node))
         .collect();
-    Some(Screen { app, elements, complete, pid })
+    Some(Screen { app, elements, complete, pid, is_locked: false })
 }
 
 struct Archive {

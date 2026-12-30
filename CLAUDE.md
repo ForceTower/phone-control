@@ -36,6 +36,7 @@ Everything is in `src/`.
 - **Never tap from an old screen.** `tap` re-reads first on purpose, even though that costs about 2 seconds.
 - **Never touch the network unless a device is paired.** Searching it makes macOS ask the user for permission, so `phone-control pair` is what turns Wi-Fi on.
 - **Never repeat an action by itself after a lost connection.** It may have gone through, and repeating it could send something twice.
+- **Never describe the screen of a sleeping device.** Android still returns what it last showed, which looks like a normal screen. Reads fail with `ASLEEP`, and set `is_locked` when the device is locked.
 - **Drop covered elements.** Tapping their position would hit whatever is on top.
 - Use `Error::Phone` for anything the agent should read as it is. `Error::Connection` also drops the iPhone connection, so the next call opens a new one.
 - Positions are in points (dp on Android), and match pixels in the screenshot.
@@ -48,6 +49,7 @@ Everything is in `src/`.
 - Finding a phone right after it is unplugged is the hard part. Our own mDNS search took over 20 seconds, while macOS already knew the new address, so `ios_wifi.rs` also looks the device up by its `.local` name.
 - **Wait before touching.** The phone registers a virtual touchscreen for every new touch connection, which took up to a quarter of a second, and silently drops touches until then. `touchscreen` does the waiting.
 - `stay_awake` connects a virtual touchscreen every 20 seconds, which restarts the auto-lock timer without touching anything. The `assertion_agent` service does not work for this: it accepts `PreventUserIdleSystemSleep`, but the screen still locks, and it refuses every display assertion.
+- The lock state is lockdown's `PasswordProtected`. CoreDevice advertises `getlockstate`, but answered "not implemented" to every name tried on iOS 27.
 - `dim` presses the brightness key and counts the presses that had an effect, so the same number brings the brightness back. The level comes from `AppleARMBacklight` in the hardware registry. It is not on the slider's scale, drifts with the light in the room, takes about 0.35 seconds to settle and reads 0 while the display is off, so never compute steps from it.
 - To test staying awake, check that Auto-Lock in Settings is not "Never", and compare with a run that does nothing.
 - A read that is cut off without a goodbye, as when the cable is pulled, can make later reads hang for up to a minute or so. Asking again works, so `fetch_screen` does. To reproduce it, kill the server with SIGKILL 2 to 3 seconds into a read that follows a few idle seconds.

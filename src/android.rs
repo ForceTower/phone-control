@@ -23,7 +23,7 @@ use crate::{
     crash::describe_logcat,
     error::{Error, Result},
     picture::scaled_jpeg,
-    screen::{Direction, Screen},
+    screen::{ASLEEP, Direction, Screen},
 };
 
 const BUTTONS: [(&str, u32); 5] = [("home", 3), ("back", 4), ("volume_up", 24), ("volume_down", 25), ("lock", 26)];
@@ -392,9 +392,9 @@ impl AndroidPhone {
     async fn opened(&self, action: Action<'_>, app: Option<&str>) -> Result<Screen> {
         let screen = self.finish(action).await?;
         // An app may open another app's screen, so a different package alone is not a failure.
-        if app != Some(&screen.app) && self.is_locked().await? {
+        if app != Some(&screen.app) && screen.is_locked {
             return Err(Error::Phone(format!(
-                "{} was opened but is not in front, because the phone is locked or its screen is off.",
+                "{} was opened but is not in front, because the phone is locked.",
                 app.unwrap_or("It")
             )));
         }
@@ -402,6 +402,15 @@ impl AndroidPhone {
     }
 
     async fn read(&self) -> Result<Screen> {
+        // A sleeping phone still describes the screen it last showed.
+        let (state, screen) = tokio::join!(self.state(), self.dump());
+        match state? {
+            State::Asleep => Err(Error::Phone(ASLEEP.into())),
+            state => Ok(Screen { is_locked: state == State::Locked, ..screen? }),
+        }
+    }
+
+    async fn dump(&self) -> Result<Screen> {
         let scale = self.scale().await?;
         let mut output = String::new();
         for _ in 0..READ_ATTEMPTS {
@@ -411,17 +420,12 @@ impl AndroidPhone {
                 return Ok(screen);
             }
         }
-        if !self.shell("dumpsys power | grep mWakefulness=").await?.contains("Awake") {
-            return Err(Error::Phone("The phone's screen is off. Wake it with press_button lock.".into()));
-        }
         let detail: String = output.trim().chars().take(300).collect();
         Err(Error::Phone(format!("The screen could not be read, so take a screenshot instead. Android said: {detail}")))
     }
 
-    async fn is_locked(&self) -> Result<bool> {
-        let state = self.shell("dumpsys power | grep mWakefulness=; dumpsys window policy").await?;
-        let is_shown = state.lines().any(|line| line.trim_start().starts_with("showing=true"));
-        Ok(!state.contains("mWakefulness=Awake") || (is_shown && !state.contains("occluded=true")))
+    async fn state(&self) -> Result<State> {
+        Ok(parse_state(&self.shell("dumpsys power | grep mWakefulness=; dumpsys window policy").await?))
     }
 
     async fn swipe(&self, from: (f64, f64), to: (f64, f64), duration: Duration, times: usize) -> Result<()> {
@@ -483,6 +487,25 @@ struct Action<'a> {
     _busy: MutexGuard<'a, ()>,
 }
 
+#[derive(Debug, PartialEq)]
+enum State {
+    Unlocked,
+    Locked,
+    Asleep,
+}
+
+fn parse_state(output: &str) -> State {
+    let has = |start: &str| output.lines().any(|line| line.trim_start().starts_with(start));
+    if !has("mWakefulness=Awake") {
+        State::Asleep
+    // An app such as the camera can be used in front of the lock screen.
+    } else if has("showing=true") && !has("occluded=true") {
+        State::Locked
+    } else {
+        State::Unlocked
+    }
+}
+
 fn is_plain(text: &str) -> bool {
     // Android's input command only knows ASCII, and turns "%s" into a space.
     !text.is_empty() && text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) && !text.contains("%s")
@@ -496,6 +519,18 @@ fn quote(text: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_asleep_locked_and_unlocked_apart() {
+        let state = |awake, showing, occluded| {
+            parse_state(&format!("  mWakefulness={awake}\n      showing={showing}\n      occluded={occluded}\n"))
+        };
+        assert_eq!(state("Dozing", true, false), State::Asleep);
+        assert_eq!(state("Asleep", false, false), State::Asleep);
+        assert_eq!(state("Awake", true, false), State::Locked);
+        assert_eq!(state("Awake", true, true), State::Unlocked);
+        assert_eq!(state("Awake", false, false), State::Unlocked);
+    }
 
     #[test]
     fn reads_how_each_phone_is_connected() {

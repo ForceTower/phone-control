@@ -53,7 +53,7 @@ From then on the cable is used when it is plugged in, and Wi-Fi when it is not. 
 
 With one phone connected, tools use it automatically. With several, pass `device`.
 
-If an app crashes during an action, the tool returns an error with a summary of the crash.
+If an app crashes during an action, the tool returns an error with a summary of the crash. If the device is asleep the tool says so, and a locked device is marked as locked.
 
 A device stays awake, and so unlocked, until about 5 minutes after the last action. After that it goes to sleep as usual. No setting is changed.
 

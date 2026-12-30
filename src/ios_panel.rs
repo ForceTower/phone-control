@@ -124,7 +124,7 @@ mod tests {
             enabled: true,
             selected: false,
         };
-        Screen { app: app.into(), elements: vec![icon], complete: true, pid: None }
+        Screen { app: app.into(), elements: vec![icon], complete: true, ..Screen::default() }
     }
 
     #[test]

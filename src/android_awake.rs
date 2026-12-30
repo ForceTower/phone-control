@@ -9,6 +9,7 @@ use tokio::{
 use crate::{
     android::{HELPER, adb_command},
     error::{Error, Result},
+    screen::ASLEEP,
 };
 
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
@@ -83,9 +84,7 @@ impl Session {
         self.send(if on { LIT } else { DARK }).await?;
         match timeout(ANSWER_TIMEOUT, self.answers.next_line()).await {
             Ok(Ok(Some(answer))) if answer == "done" => Ok(()),
-            Ok(Ok(Some(answer))) if answer == "asleep" => {
-                Err(Error::Phone("The phone is asleep. Wake it with press_button lock.".into()))
-            }
+            Ok(Ok(Some(answer))) if answer == "asleep" => Err(Error::Phone(ASLEEP.into())),
             _ => Err(unavailable("this Android version may not support it")),
         }
     }

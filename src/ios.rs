@@ -17,6 +17,7 @@ use idevice::{
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::CrashReportCopyMobileClient,
     diagnostics_relay::DiagnosticsRelayClient,
+    lockdown::LockdownClient,
     provider::{IdeviceProvider, UsbmuxdProvider},
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
@@ -39,7 +40,7 @@ use crate::{
     ios_panel::Panel,
     ios_wifi,
     picture::scaled_jpeg,
-    screen::{Direction, Screen},
+    screen::{ASLEEP, Direction, Screen},
 };
 
 const BROWSER: &str = "com.apple.mobilesafari";
@@ -150,7 +151,7 @@ fn provider(device: &UsbmuxdDevice) -> UsbmuxdProvider {
 }
 
 async fn describe(provider: &dyn IdeviceProvider) -> Option<String> {
-    let mut lockdown = idevice::lockdown::LockdownClient::connect(provider).await.ok()?;
+    let mut lockdown = <LockdownClient as IdeviceService>::connect(provider).await.ok()?;
     let name = lockdown.get_value(Some("DeviceName"), None).await.ok()?;
     let version = lockdown.get_value(Some("ProductVersion"), None).await.ok()?;
     Some(format!("{}, iOS {}", name.as_string()?, version.as_string()?))
@@ -173,7 +174,7 @@ impl IPhone {
         self.run(move |phone| {
             Box::pin(async move {
                 if !phone.is_lit().await? {
-                    return Err(Error::Phone("The device is asleep. Wake it with press_button lock.".into()));
+                    return Err(Error::Phone(ASLEEP.into()));
                 }
                 let mut dimmed = dimmed.lock().await;
                 if !on {
@@ -483,9 +484,7 @@ impl Connection {
     }
 
     async fn panel(&mut self) -> Result<Panel> {
-        let displays = self.built_in_displays().await?;
-        let display = displays.iter().find(|display| is_lit(display)).or(displays.first());
-        display.and_then(Panel::from_display).ok_or_else(|| Error::Connection("it did not describe its screen".into()))
+        panel(&self.built_in_displays().await?)
     }
 
     // Connecting a touchscreen restarts the auto-lock timer. Apple's own power assertions do not.
@@ -555,12 +554,24 @@ impl Connection {
     }
 
     async fn read_screen(&mut self) -> Result<Screen> {
-        let screen = self.fetch_screen().await?;
+        let screen = self.fetch_screen().await;
+        let displays = self.built_in_displays().await?;
+        if !displays.iter().any(is_lit) {
+            return Err(Error::Phone(ASLEEP.into()));
+        }
+        let mut screen = screen?;
         if let Some(pid) = screen.pid {
             let name = if screen.app.is_empty() { "The app" } else { &screen.app };
             self.check_running(pid, name).await?;
         }
-        Ok(self.panel().await?.align(screen))
+        // Like the check above, this must not spoil the read.
+        screen.is_locked = self.is_locked().await.unwrap_or(false);
+        Ok(panel(&displays)?.align(screen))
+    }
+
+    async fn is_locked(&mut self) -> Result<bool> {
+        let mut lockdown: LockdownClient = self.service().await?;
+        Ok(lockdown.get_value(Some("PasswordProtected"), None).await?.as_boolean() == Some(true))
     }
 
     async fn fetch_screen(&mut self) -> Result<Screen> {
@@ -791,6 +802,11 @@ fn has_stopped_dimming(levels: &[f64]) -> bool {
 
 fn steps_dimmed(levels: &[f64]) -> u32 {
     drops(levels).filter(|drop| *drop >= SMALLEST_DROP).count() as u32
+}
+
+fn panel(displays: &[Dictionary]) -> Result<Panel> {
+    let display = displays.iter().find(|display| is_lit(display)).or(displays.first());
+    display.and_then(Panel::from_display).ok_or_else(|| Error::Connection("it did not describe its screen".into()))
 }
 
 fn is_lit(display: &Dictionary) -> bool {

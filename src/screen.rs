@@ -3,6 +3,7 @@ use std::fmt;
 use crate::error::{Error, Result};
 
 pub const KEY: &str = "key";
+pub const ASLEEP: &str = "The device is asleep, with its screen off. Wake it with press_button lock.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
@@ -21,6 +22,7 @@ pub struct Screen {
     pub elements: Vec<Element>,
     pub complete: bool,
     pub pid: Option<u32>,
+    pub is_locked: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +69,9 @@ impl fmt::Display for Screen {
             formatter.write_str("App: none, this is a system screen such as the Home Screen")?;
         } else {
             write!(formatter, "App: {}", self.app)?;
+        }
+        if self.is_locked {
+            formatter.write_str("\nThe device is locked. Ask the user to unlock it.")?;
         }
         if !self.complete {
             formatter.write_str("\nThe screen was still changing, so identifiers may be missing.")?;
@@ -139,7 +144,15 @@ mod tests {
     }
 
     fn screen(elements: Vec<Element>) -> Screen {
-        Screen { app: "Settings".into(), elements, complete: true, pid: None }
+        Screen { app: "Settings".into(), elements, complete: true, ..Screen::default() }
+    }
+
+    #[test]
+    fn says_when_the_device_is_locked() {
+        let mut screen = screen(Vec::new());
+        assert!(!screen.to_string().contains("locked"));
+        screen.is_locked = true;
+        assert!(screen.to_string().contains("locked"));
     }
 
     #[test]
