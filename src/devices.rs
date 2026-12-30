@@ -42,7 +42,8 @@ impl Phones {
             (0, id) => {
                 let wanted = id.map_or("No phone is".into(), |id| format!("The phone {id} is"));
                 return Err(Error::Phone(format!(
-                    "{wanted} not connected. Check the cable, and that the phone trusts this computer."
+                    "{wanted} not connected. Check the cable, and that the phone trusts this computer. If it is paired for \
+                     Wi-Fi, check that it is awake and on the same network."
                 )));
             }
             _ => {
@@ -58,7 +59,7 @@ impl Phones {
             Arc::new(if device.is_ios {
                 Phone::Apple(IPhone::new(device.id))
             } else {
-                Phone::Android(AndroidPhone::new(device.id))
+                Phone::Android(Box::new(AndroidPhone::new(device.id)))
             })
         });
         Ok(phone.clone())
@@ -67,7 +68,7 @@ impl Phones {
 
 pub enum Phone {
     Apple(IPhone),
-    Android(AndroidPhone),
+    Android(Box<AndroidPhone>),
 }
 
 impl Phone {
@@ -124,6 +125,13 @@ impl Phone {
         match self {
             Self::Apple(phone) => phone.press_button(name).await,
             Self::Android(phone) => phone.press_button(name).await,
+        }
+    }
+
+    pub async fn set_display(&self, on: bool) -> Result<()> {
+        match self {
+            Self::Apple(_) => Err(Error::Phone("Only Android phones can work with the display off.".into())),
+            Self::Android(phone) => phone.set_display(on).await,
         }
     }
 

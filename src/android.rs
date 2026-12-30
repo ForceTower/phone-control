@@ -1,4 +1,11 @@
-use std::{collections::HashMap, env, path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    path::PathBuf,
+    process::Stdio,
+    sync::{LazyLock, RwLock},
+    time::Duration,
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use regex::Regex;
@@ -10,7 +17,9 @@ use tokio::{
 };
 
 use crate::{
+    android_awake::KeepAwake,
     android_screen::parse_dump,
+    android_wifi,
     crash::describe_logcat,
     error::{Error, Result},
     picture::scaled_jpeg,
@@ -29,9 +38,11 @@ const SCROLL_DURATION: Duration = Duration::from_millis(400);
 const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(300);
 const PASTE_SETTLE: Duration = Duration::from_millis(500);
 const READ_ATTEMPTS: usize = 3;
+const PAIR_PATIENCE: Duration = Duration::from_secs(30);
+const CONNECT_PATIENCE: Duration = Duration::from_secs(15);
 
-const HELPER: &str = "/data/local/tmp/phone-control-clipboard.jar";
-const HELPER_CONTENTS: &[u8] = include_bytes!("../assets/clipboard.jar");
+pub const HELPER: &str = "/data/local/tmp/phone-control.jar";
+const HELPER_CONTENTS: &[u8] = include_bytes!("../assets/helper.jar");
 const PNG_START: &[u8] = b"\x89PNG";
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("valid pattern"));
@@ -39,14 +50,111 @@ static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("va
 pub struct AndroidPhone {
     serial: String,
     lock: Mutex<()>,
+    transport: RwLock<String>,
     helper: OnceCell<()>,
+    awake: Mutex<KeepAwake>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Attached {
+    pub id: String,
+    pub is_ready: bool,
+    is_usb: bool,
+    name: String,
 }
 
 pub async fn list() -> Vec<(String, String)> {
-    let model = Regex::new(r"(?m)^(\S+)\s+device\b.*?\bmodel:(\S+)").expect("valid pattern");
-    let output = adb(&["devices", "-l"], &[]).await.unwrap_or_default();
-    let output = String::from_utf8_lossy(&output);
-    model.captures_iter(&output).map(|found| (found[1].to_owned(), found[2].replace('_', " "))).collect()
+    let mut attached = attached().await.unwrap_or_default();
+    attached.retain(|phone| phone.is_ready);
+    let mut wireless = Vec::new();
+    for (serial, name) in android_wifi::paired() {
+        let on_usb = attached.iter().any(|phone| phone.id == serial);
+        if on_usb && !attached.iter().any(|phone| android_wifi::is_address(&phone.id)) {
+            continue;
+        }
+        let Some(address) = android_wifi::find(&serial).await else { continue };
+        attached.retain(|phone| phone.id != address);
+        if !on_usb && android_wifi::is_reachable(&address).await {
+            wireless.push((serial, format!("{name}, on Wi-Fi")));
+        }
+    }
+    let is_listed_by_serial = |phone: &Attached| {
+        android_wifi::serial_of(&phone.id).is_some_and(|serial| {
+            attached.iter().any(|other| other.id == serial) || wireless.iter().any(|(other, _)| other == serial)
+        })
+    };
+    let others = attached.iter().filter(|phone| !is_listed_by_serial(phone));
+    let mut found: Vec<_> = others.map(|phone| (phone.id.clone(), phone.name.clone())).collect();
+    found.append(&mut wireless);
+    found
+}
+
+pub async fn pair_connected() -> Vec<(String, Result<()>)> {
+    let mut results = Vec::new();
+    for phone in attached().await.unwrap_or_default() {
+        if phone.is_ready && phone.is_usb {
+            let result = pair(&phone).await;
+            results.push((phone.name, result));
+        }
+    }
+    results
+}
+
+async fn pair(phone: &Attached) -> Result<()> {
+    let shell = async |command| -> Result<String> {
+        let output = adb(&["-s", &phone.id, "shell", command], &[]).await?;
+        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    };
+    if shell("cmd adb is-wifi-supported").await? != "true" {
+        return Err(Error::Phone("It does not support wireless debugging.".into()));
+    }
+    let was_on = shell("settings get global adb_wifi_enabled").await? == "1";
+    if !was_on {
+        println!("{}: turning on wireless debugging. If the phone asks, allow it on this network.", phone.name);
+        shell("settings put global adb_wifi_enabled 1").await?;
+    }
+    if android_wifi::connect(&phone.id, PAIR_PATIENCE).await.is_none() {
+        if !was_on {
+            shell("settings put global adb_wifi_enabled 0").await?;
+        }
+        return Err(Error::Phone(
+            "It was not found on Wi-Fi. Check that it is on the same network, and that you chose to always allow USB \
+             debugging from this computer."
+                .into(),
+        ));
+    }
+    keep_only_usb(&phone.id).await?;
+    android_wifi::remember(&phone.id, &phone.name)
+}
+
+// The user's own adb commands fail when a phone is connected twice.
+async fn keep_only_usb(serial: &str) -> Result<()> {
+    if attached().await?.iter().any(|phone| android_wifi::is_address(&phone.id))
+        && let Some(address) = android_wifi::find(serial).await
+    {
+        android_wifi::disconnect(&address).await;
+    }
+    Ok(())
+}
+
+pub async fn attached() -> Result<Vec<Attached>> {
+    let output = adb(&["devices", "-l"], &[]).await?;
+    Ok(parse_devices(&String::from_utf8_lossy(&output)))
+}
+
+fn parse_devices(output: &str) -> Vec<Attached> {
+    let phone = |line: &str| {
+        let mut words = line.split_whitespace();
+        let (id, state) = (words.next()?, words.next()?);
+        let name = words.clone().find_map(|word| word.strip_prefix("model:")).unwrap_or("Android phone");
+        Some(Attached {
+            id: id.into(),
+            is_ready: state == "device",
+            is_usb: words.any(|word| word.starts_with("usb:")),
+            name: name.replace('_', " "),
+        })
+    };
+    output.lines().filter(|line| !line.starts_with("List of") && !line.starts_with('*')).filter_map(phone).collect()
 }
 
 fn find_adb() -> Option<PathBuf> {
@@ -61,12 +169,17 @@ fn find_adb() -> Option<PathBuf> {
     on_path.chain(sdks).map(|folder| folder.join("adb")).find(|adb| adb.is_file())
 }
 
-async fn adb(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+pub fn adb_command(arguments: &[&str]) -> Result<Command> {
     let adb = find_adb()
         .ok_or_else(|| Error::Phone("adb was not found. Install Android platform-tools or set ANDROID_HOME.".into()))?;
+    let mut command = Command::new(adb);
+    command.args(arguments);
+    Ok(command)
+}
+
+pub async fn adb(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let failed = |detail: String| Error::Phone(format!("The Android phone did not complete that: {detail}"));
-    let mut process = Command::new(adb)
-        .args(arguments)
+    let mut process = adb_command(arguments)?
         .stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -89,7 +202,13 @@ async fn adb(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
 
 impl AndroidPhone {
     pub fn new(serial: String) -> Self {
-        Self { serial, lock: Mutex::default(), helper: OnceCell::new() }
+        let transport = RwLock::new(serial.clone());
+        Self { serial, lock: Mutex::default(), transport, helper: OnceCell::new(), awake: Mutex::default() }
+    }
+
+    pub async fn set_display(&self, on: bool) -> Result<()> {
+        let _busy = self.reserve().await?;
+        self.awake.lock().await.set_display(on).await
     }
 
     pub async fn read_screen(&self) -> Result<Screen> {
@@ -98,7 +217,7 @@ impl AndroidPhone {
     }
 
     pub async fn screenshot(&self) -> Result<Vec<u8>> {
-        let _busy = self.lock.lock().await;
+        let _busy = self.reserve().await?;
         let output = self.adb(&["exec-out", "screencap -p"], &[]).await?;
         // Phones with several displays print a warning before the picture.
         let start = output.windows(PNG_START.len()).position(|bytes| bytes == PNG_START).unwrap_or(0);
@@ -156,7 +275,7 @@ impl AndroidPhone {
     pub async fn press_button(&self, name: &str) -> Result<()> {
         let button = BUTTONS.iter().find(|(button, _)| *button == name);
         let (_, code) = button.ok_or_else(|| Error::Phone(format!("There is no {name} button.")))?;
-        let _busy = self.lock.lock().await;
+        let _busy = self.reserve().await?;
         self.shell(&format!("input keyevent {code}")).await.map(drop)
     }
 
@@ -201,7 +320,7 @@ impl AndroidPhone {
 
     pub async fn list_apps(&self) -> Result<Vec<(String, String)>> {
         let activity = Regex::new(r"(?m)^\s*([\w.]+)/").expect("valid pattern");
-        let _busy = self.lock.lock().await;
+        let _busy = self.reserve().await?;
         let output = self.shell(&format!("cmd package query-activities {LAUNCHER}")).await?;
         let mut apps: Vec<_> = activity.captures_iter(&output).map(|app| (app[1].to_owned(), String::new())).collect();
         apps.sort_unstable();
@@ -210,9 +329,50 @@ impl AndroidPhone {
     }
 
     async fn begin(&self) -> Result<Action<'_>> {
-        let busy = self.lock.lock().await;
+        let busy = self.reserve().await?;
         let now = self.shell("date +%s.%N").await?;
         Ok(Action { started: now.trim().chars().take(14).collect(), _busy: busy })
+    }
+
+    async fn reserve(&self) -> Result<MutexGuard<'_, ()>> {
+        let busy = self.lock.lock().await;
+        let attached = attached().await?;
+        let is_paired = android_wifi::paired().contains_key(&self.serial);
+        let mut transport = self.serial.clone();
+        if attached.iter().any(|phone| phone.id == self.serial && phone.is_ready) {
+            if is_paired && attached.iter().any(|phone| android_wifi::is_address(&phone.id)) {
+                keep_only_usb(&self.serial).await?;
+            }
+        } else if is_paired {
+            transport = android_wifi::connect(&self.serial, CONNECT_PATIENCE).await.ok_or_else(|| {
+                Error::Phone(
+                    "The phone is not connected by USB and was not found on Wi-Fi. Check that it is awake and on the \
+                     same network. If wireless debugging was turned off, connect it by USB and run phone-control pair."
+                        .into(),
+                )
+            })?;
+        } else if attached.iter().all(|phone| phone.id != self.serial) {
+            return Err(Error::Phone(
+                "The phone is no longer connected. To keep using it over Wi-Fi, connect it by USB and run \
+                 phone-control pair."
+                    .into(),
+            ));
+        }
+        self.transport.write().expect("not poisoned").clone_from(&transport);
+        // The phone still works without this, so a failure must not spoil the action.
+        if self.install_helper().await.is_ok() {
+            let _ = self.awake.lock().await.renew(&transport).await;
+        }
+        Ok(busy)
+    }
+
+    async fn install_helper(&self) -> Result<()> {
+        // Another server may be running the current file, so replace it instead of writing into it.
+        let install = format!("cat > {HELPER}.$$ && mv {HELPER}.$$ {HELPER}");
+        // Not exec-in, which ends before the file is moved into place.
+        let installed =
+            self.helper.get_or_try_init(async || self.adb(&["shell", "-T", &install], HELPER_CONTENTS).await.map(drop));
+        installed.await.copied()
     }
 
     async fn finish(&self, action: Action<'_>) -> Result<Screen> {
@@ -297,11 +457,7 @@ impl AndroidPhone {
     }
 
     async fn swap_clipboard(&self, encoded: &str) -> Result<String> {
-        self.helper
-            .get_or_try_init(async || {
-                self.adb(&["exec-in", &format!("cat > {HELPER}")], HELPER_CONTENTS).await.map(drop)
-            })
-            .await?;
+        self.install_helper().await?;
         let output = self.shell(&format!("CLASSPATH={HELPER} app_process / Clipboard {encoded}")).await?;
         output.lines().find_map(|line| line.strip_prefix("previous:")).map(|text| text.trim().to_owned()).ok_or_else(
             || {
@@ -317,7 +473,8 @@ impl AndroidPhone {
     }
 
     async fn adb(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
-        adb(&[&["-s", &self.serial], arguments].concat(), input).await
+        let transport = self.transport.read().expect("not poisoned").clone();
+        adb(&[&["-s", &transport], arguments].concat(), input).await
     }
 }
 
@@ -334,4 +491,26 @@ fn is_plain(text: &str) -> bool {
 fn quote(text: &str) -> Result<String> {
     let quoted = shlex::try_quote(text).map_err(|_| Error::Phone("Text cannot contain a null character.".into()))?;
     Ok(quoted.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_how_each_phone_is_connected() {
+        let output = "* daemon started successfully\n\
+            List of devices attached\n\
+            SERIAL                 device usb:1X product:p model:Test_Phone device:d transport_id:1\n\
+            OTHER                  unauthorized usb:2X transport_id:2\n\
+            adb-SERIAL-aaaaaa._adb-tls-connect._tcp device product:p model:Test_Phone device:d transport_id:3\n\n";
+        let phone =
+            |id: &str, is_ready, is_usb, name: &str| Attached { id: id.into(), is_ready, is_usb, name: name.into() };
+        let expected = [
+            phone("SERIAL", true, true, "Test Phone"),
+            phone("OTHER", false, true, "Android phone"),
+            phone("adb-SERIAL-aaaaaa._adb-tls-connect._tcp", true, false, "Test Phone"),
+        ];
+        assert_eq!(parse_devices(output), expected);
+    }
 }

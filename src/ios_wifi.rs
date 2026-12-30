@@ -1,9 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    env, fs,
+    fs,
     io::Write,
     net::{SocketAddr, SocketAddrV6},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -28,7 +28,10 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    storage::{create_private, folder},
+};
 
 const HOST: &str = "phone-control";
 const SERVICE: &str = "_remotepairing._tcp.local.";
@@ -240,10 +243,6 @@ async fn first_success<T: 'static>(mut attempts: JoinSet<Option<T>>) -> Option<T
     None
 }
 
-fn folder() -> Option<PathBuf> {
-    Some(env::home_dir()?.join("Library/Application Support/phone-control"))
-}
-
 fn pairing_path(folder: &Path, udid: &str) -> PathBuf {
     folder.join(format!("{udid}.plist"))
 }
@@ -276,7 +275,7 @@ fn write_pairing(folder: &Path, pairing: &Pairing) -> std::io::Result<()> {
     Value::Dictionary(saved).to_writer_xml(&mut contents).map_err(std::io::Error::other)?;
 
     // Whoever has these keys can control the device over Wi-Fi.
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    create_private(folder)?;
     let path = pairing_path(folder, &pairing.udid);
     let _ = fs::remove_file(&path);
     fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(&contents)
@@ -284,7 +283,7 @@ fn write_pairing(folder: &Path, pairing: &Pairing) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{env, os::unix::fs::PermissionsExt};
 
     use base64::{Engine, prelude::BASE64_STANDARD};
     use idevice::remote_pairing::compute_auth_tag;

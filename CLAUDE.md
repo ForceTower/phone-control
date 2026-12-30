@@ -10,7 +10,7 @@ MCP server that drives real phones: iPhones and iPads (iOS 27+, USB or Wi-Fi) th
 mise run check      # formatting, lint and tests; no phone needed. Keep it passing
 mise run fix        # format
 mise run install    # update the copy agents run, in ~/.cargo/bin
-mise run helper     # rebuild clipboard.jar after changing Clipboard.java
+mise run helper     # rebuild assets/helper.jar after changing android-helper
 ```
 
 A running MCP client keeps the old version until its server is restarted.
@@ -24,6 +24,7 @@ Everything is in `src/`.
 - `ios.rs`, `android.rs`: drive the phones.
 - `ios_accessibility.rs`: talks to the service that sends the screen. `ios_mirror.rs`: the mirroring session typing needs.
 - `ios_wifi.rs`: pairs devices, stores their keys, finds them on the network and opens the tunnel over Wi-Fi.
+- `android_wifi.rs`: remembers paired phones, finds them on the network and connects `adb` to them. `storage.rs`: the folder both keep their files in.
 - `ios_screen.rs`, `android_screen.rs`: decode each platform's format into the shared `Screen`. Pure, no I/O.
 - `ios_panel.rs`: converts between positions on screen and on the upright device. Pure, no I/O.
 - `screen.rs`: `Screen`, `Element` and target matching.
@@ -33,6 +34,8 @@ Everything is in `src/`.
 
 - **Never print to stdout.** It carries the MCP protocol.
 - **Never tap from an old screen.** `tap` re-reads first on purpose, even though that costs about 2 seconds.
+- **Never touch the network unless a device is paired.** Searching it makes macOS ask the user for permission, so `phone-control pair` is what turns Wi-Fi on.
+- **Never repeat an action by itself after a lost connection.** It may have gone through, and repeating it could send something twice.
 - **Drop covered elements.** Tapping their position would hit whatever is on top.
 - Use `Error::Phone` for anything the agent should read as it is. `Error::Connection` also drops the iPhone connection, so the next call opens a new one.
 - Positions are in points (dp on Android), and match pixels in the screenshot.
@@ -41,8 +44,6 @@ Everything is in `src/`.
 
 - **Always say goodbye to `remoteAXService`.** Every `clientNeedsAccessibility: YES` needs a `NO` that the phone answers by hanging up, including on errors, cancellation and SIGTERM. Otherwise the phone keeps rebuilding the tree and its UI stutters until `axauditd` exits.
 - **Run device work through `IPhone::run`.** It takes the lock, keeps a cancelled request from stopping a gesture halfway, applies the timeout and drops the connection after a failure. `ios::finish` waits for it at shutdown.
-- **Never touch the network unless a device is paired.** Searching it makes macOS ask the user for permission, so `phone-control pair` is what turns Wi-Fi on.
-- **Never repeat an action by itself after a lost connection.** It may have gone through, and repeating it could send something twice.
 - `Connection::open` prefers USB, and `IPhone::run` goes back to it once the cable is in again.
 - Finding a phone right after it is unplugged is the hard part. Our own mDNS search took over 20 seconds, while macOS already knew the new address, so `ios_wifi.rs` also looks the device up by its `.local` name.
 - **Wait before touching.** The phone registers a virtual touchscreen for every new touch connection, which took up to a quarter of a second, and silently drops touches until then. `touchscreen` does the waiting.
@@ -64,8 +65,15 @@ Everything is in `src/`.
 
 ## Android
 
+- **Start every action with `AndroidPhone::reserve`.** It takes the lock and picks the connection: USB if it is there, otherwise Wi-Fi for a paired phone.
+- **Close the Wi-Fi connection when the cable is in.** While a phone is connected twice, the user's own `adb` commands fail with "more than one device".
+- Find phones with macOS's `dns-sd`, not `adb mdns services`. `adb` often lost the phone for over 10 seconds after a disconnect, and a fresh `adb` server did not find it at all, while `dns-sd` answered in 0.03 seconds.
+- A computer allowed to debug over USB is also accepted over wireless debugging, so there is no pairing code.
 - Labels usually sit in children of the clickable node, so `android_screen.rs` merges them into it.
-- `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through `clipboard.jar`, run with `app_process` from `/data/local/tmp`.
+- `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through the clipboard, using `helper.jar`, run with `app_process` from `/data/local/tmp`.
+- `android_awake.rs` keeps one `KeepAwake` helper running per phone. It holds a wake lock, since scrcpy's `-w` only works while charging, and does all the timing itself, so the phone recovers even if the server is killed.
+- **The helper must ignore SIGHUP.** Android sends it when the connection is lost. Without that the helper dies, the display stays off and the phone falls asleep and locks. After changing it, test by dropping the connection while the display is off and waiting past the phone's screen timeout.
+- `DisplayManager.requestDisplayPower` looks like the right way to turn the display off, but its signature changed in Android 17 and scrcpy found it unreliable. `DisplayPower.java` uses `SurfaceControl` as scrcpy does.
 - An empty text field reports its hint as its text.
 - `am start -S` can leave another app's screen on top of the task, so restarting also needs `--activity-clear-task`.
 - `am start` succeeds while the phone is locked, so opening an app checks the lock state when another package is on screen.

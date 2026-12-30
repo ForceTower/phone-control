@@ -1,5 +1,7 @@
 mod android;
+mod android_awake;
 mod android_screen;
+mod android_wifi;
 mod crash;
 mod devices;
 mod error;
@@ -12,6 +14,7 @@ mod ios_wifi;
 mod picture;
 mod screen;
 mod server;
+mod storage;
 
 use std::{env, error::Error, process::exit};
 
@@ -25,7 +28,7 @@ Usage: phone-control [command]
 
 With no command, runs the MCP server. Agents start it this way.
 
-  pair      Let the iPhones and iPads connected by USB be used over Wi-Fi too
+  pair      Let the phones and iPads connected by USB be used over Wi-Fi too
   unpair    Forget them again
   help      Show this text";
 
@@ -34,7 +37,7 @@ async fn main() {
     let result = match env::args().nth(1).as_deref() {
         None => run_server().await,
         Some("pair") => pair().await,
-        Some("unpair") => unpair(),
+        Some("unpair") => unpair().await,
         Some("help" | "--help" | "-h") => {
             println!("{USAGE}");
             Ok(())
@@ -73,11 +76,11 @@ async fn stopped() -> std::io::Result<()> {
 }
 
 async fn pair() -> Result<(), Box<dyn Error>> {
-    let results = ios::pair_connected().await;
-    if results.is_empty() {
-        return Err("no iPhone or iPad is connected by USB".into());
+    let (iphones, androids) = tokio::join!(ios::pair_connected(), android::pair_connected());
+    if iphones.is_empty() && androids.is_empty() {
+        return Err("no phone or iPad is connected by USB".into());
     }
-    for (name, result) in results {
+    for (name, result) in iphones.into_iter().chain(androids) {
         match result {
             Ok(()) => println!("{name}: ready for Wi-Fi. You can unplug it."),
             Err(error) => println!("{name}: could not be paired. {error}"),
@@ -87,13 +90,20 @@ async fn pair() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn unpair() -> Result<(), Box<dyn Error>> {
-    let forgotten = ios_wifi::forget_all().map_err(|error| error.to_string())?;
-    if forgotten.is_empty() {
+async fn unpair() -> Result<(), Box<dyn Error>> {
+    let iphones = ios_wifi::forget_all().map_err(|error| error.to_string())?;
+    let androids = android_wifi::forget_all().await.map_err(|error| error.to_string())?;
+    if iphones.is_empty() && androids.is_empty() {
         println!("No devices were paired.");
     }
-    for name in forgotten {
+    for name in iphones {
         println!("{name}: only works over USB again.");
+    }
+    for name in androids {
+        println!(
+            "{name}: only works over USB again. Wireless debugging was left on; turn it off in the phone's Developer \
+             options if you do not need it."
+        );
     }
     Ok(())
 }

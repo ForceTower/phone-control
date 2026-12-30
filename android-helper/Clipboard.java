@@ -1,8 +1,6 @@
-import android.content.AttributionSource;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
@@ -11,15 +9,13 @@ import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 
 public final class Clipboard {
-    private static final int SHELL_UID = 2000;
-    private static final String SHELL_PACKAGE = "com.android.shell";
     private static final String SUPPRESS_OVERLAY = "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
 
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
         ClipboardManager clipboard = ClipboardManager.class
                 .getDeclaredConstructor(Context.class, Handler.class)
-                .newInstance(shellContext(), new Handler(Looper.getMainLooper()));
+                .newInstance(ShellContext.create(),new Handler(Looper.getMainLooper()));
 
         ClipData previous = clipboard.getPrimaryClip();
         if (args.length == 0) {
@@ -41,28 +37,5 @@ public final class Clipboard {
         extras.putBoolean(SUPPRESS_OVERLAY, true);
         clip.getDescription().setExtras(extras);
         return clip;
-    }
-
-    private static Context shellContext() throws Exception {
-        Class<?> type = Class.forName("android.app.ActivityThread");
-        Object thread = type.getMethod("systemMain").invoke(null);
-        Context system = (Context) type.getMethod("getSystemContext").invoke(thread);
-        // The clipboard service rejects callers whose package does not match the shell's uid.
-        return new ContextWrapper(system) {
-            @Override
-            public String getPackageName() {
-                return SHELL_PACKAGE;
-            }
-
-            @Override
-            public String getOpPackageName() {
-                return SHELL_PACKAGE;
-            }
-
-            @Override
-            public AttributionSource getAttributionSource() {
-                return new AttributionSource.Builder(SHELL_UID).setPackageName(SHELL_PACKAGE).build();
-            }
-        };
     }
 }

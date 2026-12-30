@@ -144,6 +144,13 @@ struct PressButton {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SetDisplay {
+    on: bool,
+    /// Id from list_devices; only needed with several phones
+    device: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct LaunchApp {
     app: String,
     #[serde(default)]
@@ -312,6 +319,17 @@ impl PhoneControl {
         let pressed = async { self.phones.get(device.as_deref()).await?.press_button(name).await };
         pressed.await.map_err(|error: Error| error.to_string())?;
         Ok(format!("Pressed {name}."))
+    }
+
+    #[tool(
+        description = "Android only: turn the display off while the phone stays unlocked and keeps working, or back \
+                          on. Every other tool works with it off. It comes back on by itself 5 minutes after the last \
+                          action. Use it when the user asks for it."
+    )]
+    async fn set_display(&self, Parameters(SetDisplay { on, device }): Parameters<SetDisplay>) -> Answer {
+        let changed = async { self.phones.get(device.as_deref()).await?.set_display(on).await };
+        changed.await.map_err(|error: Error| error.to_string())?;
+        Ok(if on { "The display is on." } else { "The display is off, and the phone is still unlocked." }.into())
     }
 
     #[tool(description = "Open an app by its iOS bundle id or Android package name. restart closes it first, as \

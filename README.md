@@ -23,7 +23,7 @@ codex mcp add phone-control -- ~/.cargo/bin/phone-control
 
 ## Wi-Fi
 
-iPhones and iPads can keep working after you unplug them. Connect them by USB once and run:
+Phones and iPads can keep working after you unplug them. Connect them by USB once and run:
 
 ```sh
 phone-control pair
@@ -31,7 +31,9 @@ phone-control pair
 
 From then on the cable is used when it is plugged in, and Wi-Fi when it is not. The device has to be awake and on the same network. macOS asks once whether `phone-control`, or the app you run agents from, may find devices on your network.
 
-Pairing saves a key for each device in `~/Library/Application Support/phone-control`, readable only by you. Anyone who gets that key and is on your network can control the device. `phone-control unpair` deletes the keys. Without pairing, `phone-control` never uses the network.
+- **iPhone and iPad:** pairing saves a key for each device in `~/Library/Application Support/phone-control`, readable only by you. Anyone who gets that key and is on your network can control the device.
+- **Android:** needs Android 11 or later. Pairing turns on wireless debugging if it is off, which the phone may ask you to allow. Only computers you allowed to debug the phone can connect. If Android turns wireless debugging off again, run `phone-control pair` once more.
+`phone-control unpair` deletes the keys and stops using Wi-Fi, but leaves wireless debugging on. Without pairing, `phone-control` does not look for devices on the network.
 
 ## Tools
 
@@ -44,6 +46,7 @@ Pairing saves a key for each device in `~/Library/Application Support/phone-cont
 | `scroll`, `drag` | Scrolls, or drags between two positions. Dragging from the top or bottom edge does system swipes, such as going Home |
 | `type_text` | Types into the focused field, accents included |
 | `press_button` | Home, lock, volume, and back on Android |
+| `set_display` | Android only: turns the display off while the phone keeps working, or back on |
 | `wait_for` | Waits until an element appears or disappears, up to a timeout |
 | `launch_app`, `list_apps` | Opens an app, or lists the installed ones. `options` passes iOS environment variables or Android string extras to a debug build, and `arguments` passes iOS launch arguments |
 | `open_link` | Opens a web page or deep link. On iOS a deep link also needs its app's bundle id |
@@ -52,11 +55,13 @@ With one phone connected, tools use it automatically. With several, pass `device
 
 If an app crashes during an action, the tool returns an error with a summary of the crash.
 
+An Android phone stays awake, and so unlocked, until 5 minutes after the last action. No setting is changed. With the display off it looks asleep but is still unlocked, so keep it somewhere safe. The display comes back on after the same 5 minutes, or when the connection is lost.
+
 ## How it works
 
 | Job | iPhone and iPad | Android |
 |---|---|---|
-| Connection | A tunnel inside the server over USB or Wi-Fi, from [idevice](https://github.com/jkcoxson/idevice) | `adb` |
+| Connection | A tunnel inside the server over USB or Wi-Fi, from [idevice](https://github.com/jkcoxson/idevice) | `adb`, over USB or wireless debugging |
 | Reading the screen | `axAuditDaemon.remoteAXService` | `uiautomator dump` |
 | Touches and buttons | `coredevice.hid.indigo` | `input` |
 | Typing | Clipboard, then ⌘V from a virtual keyboard | `input text`, or clipboard and paste for text beyond ASCII |
@@ -67,15 +72,15 @@ If an app crashes during an action, the tool returns an error with a summary of 
 - Typing can briefly replace the phone's clipboard. Text is put back afterwards, but a copied image is lost.
 - Face ID, fingerprints and passcodes still need a person.
 - There are no two-finger gestures, such as pinch.
-- **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. The contents of Home Screen widgets are not listed; use `screenshot`.
 - Unplugging in the middle of an action can make that action fail. The next one uses Wi-Fi.
-- **Android:** there is no Wi-Fi support yet. A screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
+- **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. The contents of Home Screen widgets are not listed; use `screenshot`.
+- **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
 
 ## Development
 
 With [mise](https://mise.jdx.dev), `mise install` gets the right Rust version, and `mise run check` runs the formatting, lint and test checks. They need no phone. `mise tasks` lists the rest.
 
-`assets/clipboard.jar` is built from `android-helper/Clipboard.java` by `mise run helper`, which needs a JDK and the Android SDK.
+`assets/helper.jar` is built from `android-helper` by `mise run helper`, which needs a JDK and the Android SDK. It runs from the phone's temporary folder and is not installed as an app. Turning the display off follows how [scrcpy](https://github.com/Genymobile/scrcpy) does it.
 
 ## License
 
