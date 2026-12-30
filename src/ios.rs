@@ -16,15 +16,16 @@ use idevice::{
     },
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::CrashReportCopyMobileClient,
-    provider::IdeviceProvider,
+    provider::{IdeviceProvider, UsbmuxdProvider},
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice},
 };
 use plist::{Dictionary, Value};
 use regex::Regex;
 use tokio::{
     sync::Mutex,
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -35,6 +36,7 @@ use crate::{
     ios_accessibility::Accessibility,
     ios_mirror::Mirror,
     ios_panel::Panel,
+    ios_wifi,
     picture::scaled_jpeg,
     screen::{Direction, Screen},
 };
@@ -82,16 +84,47 @@ pub struct IPhone {
 }
 
 pub async fn list() -> Vec<(String, String)> {
-    let Ok(mut usbmuxd) = UsbmuxdConnection::default().await else { return Vec::new() };
     let mut found = Vec::new();
-    for device in usbmuxd.get_devices().await.unwrap_or_default() {
-        if device.connection_type == idevice::usbmuxd::Connection::Usb {
-            let provider = device.to_provider(UsbmuxdAddr::default(), "phone-control");
-            let name = timeout(HEALTH_TIMEOUT, describe(&provider)).await.ok().flatten();
-            found.push((device.udid, name.unwrap_or_else(|| "iPhone or iPad".into())));
+    for device in devices_on_usb().await {
+        found.push((device.udid.clone(), name_on_usb(&device).await));
+    }
+    let mut searches = JoinSet::new();
+    for pairing in ios_wifi::pairings() {
+        if !found.iter().any(|(udid, _)| *udid == pairing.udid) {
+            searches.spawn(async move {
+                let reachable = pairing.is_reachable().await;
+                reachable.then(|| (pairing.udid, format!("{}, on Wi-Fi", pairing.name)))
+            });
         }
     }
+    found.extend(searches.join_all().await.into_iter().flatten());
     found
+}
+
+pub async fn pair_connected() -> Vec<(String, Result<()>)> {
+    let mut results = Vec::new();
+    for device in devices_on_usb().await {
+        let name = name_on_usb(&device).await;
+        let result = ios_wifi::pair(&device.udid, &name, &provider(&device)).await;
+        results.push((name, result));
+    }
+    results
+}
+
+async fn devices_on_usb() -> Vec<UsbmuxdDevice> {
+    let Ok(mut usbmuxd) = UsbmuxdConnection::default().await else { return Vec::new() };
+    let mut devices = usbmuxd.get_devices().await.unwrap_or_default();
+    devices.retain(|device| device.connection_type == idevice::usbmuxd::Connection::Usb);
+    devices
+}
+
+async fn name_on_usb(device: &UsbmuxdDevice) -> String {
+    let name = timeout(HEALTH_TIMEOUT, describe(&provider(device))).await;
+    name.ok().flatten().unwrap_or_else(|| "iPhone or iPad".into())
+}
+
+fn provider(device: &UsbmuxdDevice) -> UsbmuxdProvider {
+    device.to_provider(UsbmuxdAddr::default(), "phone-control")
 }
 
 async fn describe(provider: &dyn IdeviceProvider) -> Option<String> {
@@ -267,10 +300,13 @@ impl IPhone {
         // A client that cancels a request must not interrupt a gesture or the accessibility goodbye.
         let task = OPERATIONS.spawn(async move {
             let mut connection = connection.lock().await;
-            if let Some(open) = connection.as_mut()
-                && !matches!(timeout(HEALTH_TIMEOUT, open.panel()).await, Ok(Ok(_)))
-            {
-                *connection = None;
+            if let Some(open) = connection.as_mut() {
+                let is_healthy = matches!(timeout(HEALTH_TIMEOUT, open.panel()).await, Ok(Ok(_)));
+                let is_plugged_in_again =
+                    open.is_wireless && devices_on_usb().await.iter().any(|device| device.udid == udid);
+                if !is_healthy || is_plugged_in_again {
+                    *connection = None;
+                }
             }
             let work = async {
                 if connection.is_none() {
@@ -292,6 +328,7 @@ impl IPhone {
 struct Connection {
     adapter: AdapterHandle,
     rsd: RsdHandshake,
+    is_wireless: bool,
 }
 
 struct DeviceInfo(CoreDeviceServiceClient<Stream>);
@@ -320,13 +357,23 @@ impl RsdService for AppControl {
 
 impl Connection {
     async fn open(udid: &str) -> Result<Self> {
-        let device = UsbmuxdConnection::default().await?.get_device(udid).await?;
-        let provider = device.to_provider(UsbmuxdAddr::default(), "phone-control");
-        let proxy = CoreDeviceProxy::connect(&provider).await?;
+        let Some(device) = devices_on_usb().await.into_iter().find(|device| device.udid == udid) else {
+            let pairing = ios_wifi::pairings().into_iter().find(|pairing| pairing.udid == udid);
+            let pairing = pairing.ok_or_else(|| {
+                Error::Phone(
+                    "The device is no longer connected by USB. To keep using it over Wi-Fi, connect it again and run \
+                     phone-control pair."
+                        .into(),
+                )
+            })?;
+            let (adapter, rsd) = pairing.connect().await?;
+            return Ok(Self { adapter, rsd, is_wireless: true });
+        };
+        let proxy = CoreDeviceProxy::connect(&provider(&device)).await?;
         let port = proxy.tunnel_info().server_rsd_port;
         let mut adapter = proxy.create_software_tunnel()?.to_async_handle();
         let rsd = RsdHandshake::new(adapter.connect(port).await?).await?;
-        Ok(Self { adapter, rsd })
+        Ok(Self { adapter, rsd, is_wireless: false })
     }
 
     // Boxed, and without the library's own connect call, so the compiler can tell the future is Send.

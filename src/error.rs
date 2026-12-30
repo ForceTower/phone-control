@@ -28,8 +28,9 @@ impl fmt::Display for Error {
             Self::Phone(message) => formatter.write_str(message),
             Self::Connection(detail) => write!(
                 formatter,
-                "The device did not complete that: {detail}. \
-                 Check that it is connected by USB, unlocked and in Developer Mode."
+                "The connection to the device failed: {detail}. An action may still have gone through, so read the \
+                 screen before repeating it. If it keeps failing, check that the device is connected, unlocked and in \
+                 Developer Mode."
             ),
         }
     }

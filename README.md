@@ -21,6 +21,18 @@ claude mcp add --scope user phone-control -- ~/.cargo/bin/phone-control
 codex mcp add phone-control -- ~/.cargo/bin/phone-control
 ```
 
+## Wi-Fi
+
+iPhones and iPads can keep working after you unplug them. Connect them by USB once and run:
+
+```sh
+phone-control pair
+```
+
+From then on the cable is used when it is plugged in, and Wi-Fi when it is not. The device has to be awake and on the same network. macOS asks once whether `phone-control`, or the app you run agents from, may find devices on your network.
+
+Pairing saves a key for each device in `~/Library/Application Support/phone-control`, readable only by you. Anyone who gets that key and is on your network can control the device. `phone-control unpair` deletes the keys. Without pairing, `phone-control` never uses the network.
+
 ## Tools
 
 | Tool | What it does |
@@ -44,7 +56,7 @@ If an app crashes during an action, the tool returns an error with a summary of 
 
 | Job | iPhone and iPad | Android |
 |---|---|---|
-| Connection | A tunnel inside the server, from [idevice](https://github.com/jkcoxson/idevice) | `adb` |
+| Connection | A tunnel inside the server over USB or Wi-Fi, from [idevice](https://github.com/jkcoxson/idevice) | `adb` |
 | Reading the screen | `axAuditDaemon.remoteAXService` | `uiautomator dump` |
 | Touches and buttons | `coredevice.hid.indigo` | `input` |
 | Typing | Clipboard, then ⌘V from a virtual keyboard | `input text`, or clipboard and paste for text beyond ASCII |
@@ -56,7 +68,8 @@ If an app crashes during an action, the tool returns an error with a summary of 
 - Face ID, fingerprints and passcodes still need a person.
 - There are no two-finger gestures, such as pinch.
 - **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. The contents of Home Screen widgets are not listed; use `screenshot`.
-- **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
+- Unplugging in the middle of an action can make that action fail. The next one uses Wi-Fi.
+- **Android:** there is no Wi-Fi support yet. A screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
 
 ## Development
 

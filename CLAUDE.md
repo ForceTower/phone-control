@@ -1,6 +1,6 @@
 # phone-control
 
-MCP server that drives real phones: iPhones and iPads (iOS 27+, USB) through private CoreDevice services using the `idevice` crate, and Android through `adb`. See README.md for setup, tools and user-facing limits.
+MCP server that drives real phones: iPhones and iPads (iOS 27+, USB or Wi-Fi) through private CoreDevice services using the `idevice` crate, and Android through `adb`. See README.md for setup, tools and user-facing limits.
 
 ## Commands
 
@@ -23,6 +23,7 @@ Everything is in `src/`.
 - `devices.rs`: finds phones, picks the one a call is for, and passes calls to `IPhone` or `AndroidPhone`. A new tool needs both.
 - `ios.rs`, `android.rs`: drive the phones.
 - `ios_accessibility.rs`: talks to the service that sends the screen. `ios_mirror.rs`: the mirroring session typing needs.
+- `ios_wifi.rs`: pairs devices, stores their keys, finds them on the network and opens the tunnel over Wi-Fi.
 - `ios_screen.rs`, `android_screen.rs`: decode each platform's format into the shared `Screen`. Pure, no I/O.
 - `ios_panel.rs`: converts between positions on screen and on the upright device. Pure, no I/O.
 - `screen.rs`: `Screen`, `Element` and target matching.
@@ -40,6 +41,10 @@ Everything is in `src/`.
 
 - **Always say goodbye to `remoteAXService`.** Every `clientNeedsAccessibility: YES` needs a `NO` that the phone answers by hanging up, including on errors, cancellation and SIGTERM. Otherwise the phone keeps rebuilding the tree and its UI stutters until `axauditd` exits.
 - **Run device work through `IPhone::run`.** It takes the lock, keeps a cancelled request from stopping a gesture halfway, applies the timeout and drops the connection after a failure. `ios::finish` waits for it at shutdown.
+- **Never touch the network unless a device is paired.** Searching it makes macOS ask the user for permission, so `phone-control pair` is what turns Wi-Fi on.
+- **Never repeat an action by itself after a lost connection.** It may have gone through, and repeating it could send something twice.
+- `Connection::open` prefers USB, and `IPhone::run` goes back to it once the cable is in again.
+- Finding a phone right after it is unplugged is the hard part. Our own mDNS search took over 20 seconds, while macOS already knew the new address, so `ios_wifi.rs` also looks the device up by its `.local` name.
 - **Wait before touching.** The phone registers a virtual touchscreen for every new touch connection, which took up to a quarter of a second, and silently drops touches until then. `touchscreen` does the waiting.
 - The phone sends the tree twice: a quick dump without identifiers or tap points, then a complete one. Wait for the second.
 - Attributes are numbered: 33 label, 25 identifier, 53 value, 21 frame, 112 tap point, 77 traits, 60 owner. These were worked out by observation, not from Apple documentation.
