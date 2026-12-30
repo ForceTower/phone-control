@@ -68,6 +68,8 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(600);
 const PASTE_SETTLE: Duration = Duration::from_millis(500);
+const READ_PATIENCE: Duration = Duration::from_secs(6);
+const SECOND_READ_PATIENCE: Duration = Duration::from_secs(9);
 const LAUNCH_READS: usize = 2;
 const CRASH_REPORT_TIMEOUT: Duration = Duration::from_secs(5);
 const CRASH_REPORT_PAUSE: Duration = Duration::from_millis(500);
@@ -427,7 +429,20 @@ impl Connection {
     }
 
     async fn fetch_screen(&mut self) -> Result<Screen> {
-        self.service::<Accessibility>().await?.read_screen(&STOPPING).await
+        let screen = self.fetch_screen_within(READ_PATIENCE).await;
+        let is_stuck = match &screen {
+            Ok(screen) => !screen.complete,
+            Err(error) => matches!(error, Error::Phone(_)),
+        };
+        if !is_stuck || STOPPING.is_cancelled() {
+            return screen;
+        }
+        // After a read is cut off, as when the cable is pulled, later ones can hang while asking again works.
+        self.fetch_screen_within(SECOND_READ_PATIENCE).await.or(screen)
+    }
+
+    async fn fetch_screen_within(&mut self, patience: Duration) -> Result<Screen> {
+        self.service::<Accessibility>().await?.read_screen(patience, &STOPPING).await
     }
 
     async fn check_running(&mut self, pid: u32, name: &str) -> Result<()> {

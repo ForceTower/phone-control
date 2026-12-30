@@ -17,7 +17,6 @@ use crate::{
     screen::Screen,
 };
 
-const TREE_TIMEOUT: Duration = Duration::from_secs(15);
 const TREE_QUIET: Duration = Duration::from_millis(300);
 const GOODBYE_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -49,10 +48,10 @@ impl RsdService for Accessibility {
 }
 
 impl Accessibility {
-    pub async fn read_screen(mut self, stopping: &CancellationToken) -> Result<Screen> {
+    pub async fn read_screen(mut self, patience: Duration, stopping: &CancellationToken) -> Result<Screen> {
         self.ask(true).await?;
         let screen = tokio::select! {
-            screen = self.latest_screen() => screen,
+            screen = self.latest_screen(patience) => screen,
             () = stopping.cancelled() => Err(Error::Phone("The server is stopping.".into())),
         };
         // Unless told goodbye, the phone keeps rebuilding the tree and its UI stutters. It answers by hanging up.
@@ -63,8 +62,8 @@ impl Accessibility {
         screen
     }
 
-    async fn latest_screen(&mut self) -> Result<Screen> {
-        let deadline = Instant::now() + TREE_TIMEOUT;
+    async fn latest_screen(&mut self, patience: Duration) -> Result<Screen> {
+        let deadline = Instant::now() + patience;
         let mut latest: Option<Screen> = None;
         loop {
             let is_complete = latest.as_ref().is_some_and(|screen| screen.complete);

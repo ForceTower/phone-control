@@ -46,6 +46,7 @@ Everything is in `src/`.
 - `Connection::open` prefers USB, and `IPhone::run` goes back to it once the cable is in again.
 - Finding a phone right after it is unplugged is the hard part. Our own mDNS search took over 20 seconds, while macOS already knew the new address, so `ios_wifi.rs` also looks the device up by its `.local` name.
 - **Wait before touching.** The phone registers a virtual touchscreen for every new touch connection, which took up to a quarter of a second, and silently drops touches until then. `touchscreen` does the waiting.
+- A read that is cut off without a goodbye, as when the cable is pulled, can make later reads hang for up to a minute or so. Asking again works, so `fetch_screen` does. To reproduce it, kill the server with SIGKILL 2 to 3 seconds into a read that follows a few idle seconds.
 - The phone sends the tree twice: a quick dump without identifiers or tap points, then a complete one. Wait for the second.
 - Attributes are numbered: 33 label, 25 identifier, 53 value, 21 frame, 112 tap point, 77 traits, 60 owner. These were worked out by observation, not from Apple documentation.
 - A tap point of (-1, -1) means the element is covered.
