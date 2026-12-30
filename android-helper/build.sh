@@ -9,4 +9,4 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 javac --release 11 -cp "$platform/android.jar" -d "$work" "$here/Clipboard.java"
-"$tools/d8" --release --min-api 26 --lib "$platform/android.jar" --output "$here/../phone_control/clipboard.jar" "$work"/*.class
+"$tools/d8" --release --min-api 26 --lib "$platform/android.jar" --output "$here/../assets/clipboard.jar" "$work"/*.class

@@ -1,0 +1,337 @@
+use std::{collections::HashMap, env, path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use regex::Regex;
+use tokio::{
+    io::AsyncWriteExt,
+    process::Command,
+    sync::{Mutex, MutexGuard, OnceCell},
+    time::{sleep, timeout},
+};
+
+use crate::{
+    android_screen::parse_dump,
+    crash::describe_logcat,
+    error::{Error, Result},
+    picture::scaled_jpeg,
+    screen::{Direction, Screen},
+};
+
+const BUTTONS: [(&str, u32); 5] = [("home", 3), ("back", 4), ("volume_up", 24), ("volume_down", 25), ("lock", 26)];
+const SELECT_ALL_AND_DELETE: &str = "input keycombination 113 29; input keyevent 67";
+const ENTER: &str = "input keyevent 66";
+const PASTE: &str = "input keyevent 279";
+const MULTI_TAP_GAP: &str = "; sleep 0.05; ";
+const LAUNCHER: &str = "--brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER";
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const SCROLL_DURATION: Duration = Duration::from_millis(400);
+const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(300);
+const PASTE_SETTLE: Duration = Duration::from_millis(500);
+const READ_ATTEMPTS: usize = 3;
+
+const HELPER: &str = "/data/local/tmp/phone-control-clipboard.jar";
+const HELPER_CONTENTS: &[u8] = include_bytes!("../assets/clipboard.jar");
+const PNG_START: &[u8] = b"\x89PNG";
+
+static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("valid pattern"));
+
+pub struct AndroidPhone {
+    serial: String,
+    lock: Mutex<()>,
+    helper: OnceCell<()>,
+}
+
+pub async fn list() -> Vec<(String, String)> {
+    let model = Regex::new(r"(?m)^(\S+)\s+device\b.*?\bmodel:(\S+)").expect("valid pattern");
+    let output = adb(&["devices", "-l"], &[]).await.unwrap_or_default();
+    let output = String::from_utf8_lossy(&output);
+    model.captures_iter(&output).map(|found| (found[1].to_owned(), found[2].replace('_', " "))).collect()
+}
+
+fn find_adb() -> Option<PathBuf> {
+    let on_path = env::var_os("PATH").into_iter().flat_map(|path| env::split_paths(&path).collect::<Vec<_>>());
+    let home = env::home_dir().unwrap_or_default();
+    let sdks = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from)
+        .chain([home.join("Library/Android/sdk"), home.join("Android/Sdk")])
+        .map(|sdk| sdk.join("platform-tools"));
+    on_path.chain(sdks).map(|folder| folder.join("adb")).find(|adb| adb.is_file())
+}
+
+async fn adb(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let adb = find_adb()
+        .ok_or_else(|| Error::Phone("adb was not found. Install Android platform-tools or set ANDROID_HOME.".into()))?;
+    let failed = |detail: String| Error::Phone(format!("The Android phone did not complete that: {detail}"));
+    let mut process = Command::new(adb)
+        .args(arguments)
+        .stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| failed(error.to_string()))?;
+    if let Some(mut stdin) = process.stdin.take() {
+        stdin.write_all(input).await.map_err(|error| failed(error.to_string()))?;
+    }
+    let output = timeout(COMMAND_TIMEOUT, process.wait_with_output())
+        .await
+        .map_err(|_| failed(format!("it did not answer within {} seconds", COMMAND_TIMEOUT.as_secs())))?
+        .map_err(|error| failed(error.to_string()))?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let message = if output.stderr.is_empty() { &output.stdout } else { &output.stderr };
+    Err(failed(String::from_utf8_lossy(message).trim().chars().take(500).collect()))
+}
+
+impl AndroidPhone {
+    pub fn new(serial: String) -> Self {
+        Self { serial, lock: Mutex::default(), helper: OnceCell::new() }
+    }
+
+    pub async fn read_screen(&self) -> Result<Screen> {
+        let action = self.begin().await?;
+        self.read_checked(action).await
+    }
+
+    pub async fn screenshot(&self) -> Result<Vec<u8>> {
+        let _busy = self.lock.lock().await;
+        let output = self.adb(&["exec-out", "screencap -p"], &[]).await?;
+        // Phones with several displays print a warning before the picture.
+        let start = output.windows(PNG_START.len()).position(|bytes| bytes == PNG_START).unwrap_or(0);
+        scaled_jpeg(&output[start..], self.scale().await?)
+    }
+
+    pub async fn tap(&self, target: &str, hold: Duration, times: usize) -> Result<Screen> {
+        let action = self.begin().await?;
+        let point = self.read().await?.pick(target)?.point;
+        self.swipe(point, point, hold, times).await?;
+        self.finish(action).await
+    }
+
+    pub async fn tap_point(&self, point: (f64, f64), hold: Duration, times: usize) -> Result<Screen> {
+        let action = self.begin().await?;
+        self.swipe(point, point, hold, times).await?;
+        self.finish(action).await
+    }
+
+    pub async fn drag(&self, from: (f64, f64), to: (f64, f64), duration: Duration) -> Result<Screen> {
+        let action = self.begin().await?;
+        self.swipe(from, to, duration, 1).await?;
+        self.finish(action).await
+    }
+
+    pub async fn scroll(&self, direction: Direction) -> Result<Screen> {
+        let action = self.begin().await?;
+        let (width, height) = self.size().await?;
+        let on_screen = |(x, y): (f64, f64)| (x * width, y * height);
+        let (from, to) = direction.stroke_fractions();
+        self.swipe(on_screen(from), on_screen(to), SCROLL_DURATION, 1).await?;
+        self.finish(action).await
+    }
+
+    pub async fn type_text(&self, text: &str, replace: bool, submit: bool) -> Result<Screen> {
+        let action = self.begin().await?;
+        if replace {
+            self.shell(SELECT_ALL_AND_DELETE).await?;
+        }
+        if is_plain(text) {
+            self.shell(&format!("input text {}", quote(text)?)).await?;
+        } else if !text.is_empty() {
+            let previous = self.swap_clipboard(&BASE64_STANDARD.encode(text)).await?;
+            let pasted = self.shell(PASTE).await;
+            sleep(PASTE_SETTLE).await;
+            self.swap_clipboard(&previous).await?;
+            pasted?;
+        }
+        if submit {
+            self.shell(ENTER).await?;
+        }
+        self.finish(action).await
+    }
+
+    pub async fn press_button(&self, name: &str) -> Result<()> {
+        let button = BUTTONS.iter().find(|(button, _)| *button == name);
+        let (_, code) = button.ok_or_else(|| Error::Phone(format!("There is no {name} button.")))?;
+        let _busy = self.lock.lock().await;
+        self.shell(&format!("input keyevent {code}")).await.map(drop)
+    }
+
+    pub async fn launch_app(
+        &self,
+        app: &str,
+        restart: bool,
+        options: &HashMap<String, String>,
+        arguments: &[String],
+    ) -> Result<Screen> {
+        if !arguments.is_empty() {
+            return Err(Error::Phone("Android apps take no launch arguments. Use options instead.".into()));
+        }
+        let action = self.begin().await?;
+        let answer = self.shell(&format!("cmd package resolve-activity {LAUNCHER} {}", quote(app)?)).await?;
+        let activity = answer.trim().lines().last().filter(|line| line.contains('/')).ok_or_else(|| {
+            Error::Phone(format!("\"{app}\" is not installed or cannot be opened. Use list_apps to find its id."))
+        })?;
+        let mut intent = String::new();
+        // A running app may ignore new options, so they need a fresh start.
+        if restart || !options.is_empty() {
+            // Another app's screen can sit on top of this one's task and survive a force stop.
+            intent += "-S --activity-clear-task ";
+        }
+        intent += &format!("-n {}", quote(activity)?);
+        for (name, value) in options {
+            intent += &format!(" --es {} {}", quote(name)?, quote(value)?);
+        }
+        self.shell(&format!("am start -W {intent}")).await?;
+        self.opened(action, Some(app)).await
+    }
+
+    pub async fn open_link(&self, link: &str, app: Option<&str>) -> Result<Screen> {
+        let action = self.begin().await?;
+        let mut intent = format!("-a android.intent.action.VIEW -d {}", quote(link)?);
+        if let Some(app) = app {
+            intent += &format!(" -p {}", quote(app)?);
+        }
+        self.shell(&format!("am start -W {intent}")).await?;
+        self.opened(action, app).await
+    }
+
+    pub async fn list_apps(&self) -> Result<Vec<(String, String)>> {
+        let activity = Regex::new(r"(?m)^\s*([\w.]+)/").expect("valid pattern");
+        let _busy = self.lock.lock().await;
+        let output = self.shell(&format!("cmd package query-activities {LAUNCHER}")).await?;
+        let mut apps: Vec<_> = activity.captures_iter(&output).map(|app| (app[1].to_owned(), String::new())).collect();
+        apps.sort_unstable();
+        apps.dedup();
+        Ok(apps)
+    }
+
+    async fn begin(&self) -> Result<Action<'_>> {
+        let busy = self.lock.lock().await;
+        let now = self.shell("date +%s.%N").await?;
+        Ok(Action { started: now.trim().chars().take(14).collect(), _busy: busy })
+    }
+
+    async fn finish(&self, action: Action<'_>) -> Result<Screen> {
+        sleep(SETTLE_AFTER_INPUT).await;
+        self.read_checked(action).await
+    }
+
+    async fn read_checked(&self, action: Action<'_>) -> Result<Screen> {
+        let screen = self.read().await?;
+        let log = self.shell(&format!("logcat -b crash -d -v raw -T {}", action.started)).await?;
+        match describe_logcat(&log) {
+            Some(crash) => Err(Error::Phone(format!("{crash}\n\nThe screen now:\n{screen}"))),
+            None => Ok(screen),
+        }
+    }
+
+    async fn opened(&self, action: Action<'_>, app: Option<&str>) -> Result<Screen> {
+        let screen = self.finish(action).await?;
+        // An app may open another app's screen, so a different package alone is not a failure.
+        if app != Some(&screen.app) && self.is_locked().await? {
+            return Err(Error::Phone(format!(
+                "{} was opened but is not in front, because the phone is locked or its screen is off.",
+                app.unwrap_or("It")
+            )));
+        }
+        Ok(screen)
+    }
+
+    async fn read(&self) -> Result<Screen> {
+        let scale = self.scale().await?;
+        let mut output = String::new();
+        for _ in 0..READ_ATTEMPTS {
+            let dump = self.adb(&["exec-out", "uiautomator dump /dev/tty"], &[]).await?;
+            output = String::from_utf8_lossy(&dump).into_owned();
+            if let Some(screen) = parse_dump(&output, scale) {
+                return Ok(screen);
+            }
+        }
+        if !self.shell("dumpsys power | grep mWakefulness=").await?.contains("Awake") {
+            return Err(Error::Phone("The phone's screen is off. Wake it with press_button lock.".into()));
+        }
+        let detail: String = output.trim().chars().take(300).collect();
+        Err(Error::Phone(format!("The screen could not be read, so take a screenshot instead. Android said: {detail}")))
+    }
+
+    async fn is_locked(&self) -> Result<bool> {
+        let state = self.shell("dumpsys power | grep mWakefulness=; dumpsys window policy").await?;
+        let is_shown = state.lines().any(|line| line.trim_start().starts_with("showing=true"));
+        Ok(!state.contains("mWakefulness=Awake") || (is_shown && !state.contains("occluded=true")))
+    }
+
+    async fn swipe(&self, from: (f64, f64), to: (f64, f64), duration: Duration, times: usize) -> Result<()> {
+        let (width, height) = self.size().await?;
+        for (x, y) in [from, to] {
+            if !(0.0..=width).contains(&x) || !(0.0..=height).contains(&y) {
+                return Err(Error::Phone(format!("({x:.0}, {y:.0}) is outside the {width:.0}x{height:.0} screen.")));
+            }
+        }
+        let scale = self.scale().await?;
+        let [x1, y1, x2, y2] = [from.0, from.1, to.0, to.1].map(|side| (side * scale).round());
+        let swipe = format!("input swipe {x1} {y1} {x2} {y2} {}", duration.as_millis());
+        self.shell(&vec![swipe; times].join(MULTI_TAP_GAP)).await.map(drop)
+    }
+
+    async fn scale(&self) -> Result<f64> {
+        let output = self.shell("wm density").await?;
+        // The last number is the one in use, when the density was overridden.
+        let density: Option<f64> = NUMBERS.find_iter(&output).last().and_then(|number| number.as_str().parse().ok());
+        density
+            .map(|density| density / 160.0)
+            .ok_or_else(|| Error::Phone("The phone did not report its density.".into()))
+    }
+
+    async fn size(&self) -> Result<(f64, f64)> {
+        let output = self.shell("dumpsys window displays | grep -m1 -oE 'cur=[0-9]+x[0-9]+'").await?;
+        let sides: Vec<f64> = NUMBERS.find_iter(&output).filter_map(|number| number.as_str().parse().ok()).collect();
+        let [width, height] = sides[..] else {
+            return Err(Error::Phone("The phone did not report its screen size.".into()));
+        };
+        let scale = self.scale().await?;
+        Ok((width / scale, height / scale))
+    }
+
+    async fn swap_clipboard(&self, encoded: &str) -> Result<String> {
+        self.helper
+            .get_or_try_init(async || {
+                self.adb(&["exec-in", &format!("cat > {HELPER}")], HELPER_CONTENTS).await.map(drop)
+            })
+            .await?;
+        let output = self.shell(&format!("CLASSPATH={HELPER} app_process / Clipboard {encoded}")).await?;
+        output.lines().find_map(|line| line.strip_prefix("previous:")).map(|text| text.trim().to_owned()).ok_or_else(
+            || {
+                let detail: String = output.trim().chars().take(300).collect();
+                Error::Phone(format!("The phone's clipboard could not be used: {detail}"))
+            },
+        )
+    }
+
+    async fn shell(&self, command: &str) -> Result<String> {
+        let output = self.adb(&["shell", command], &[]).await?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    async fn adb(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        adb(&[&["-s", &self.serial], arguments].concat(), input).await
+    }
+}
+
+struct Action<'a> {
+    started: String,
+    _busy: MutexGuard<'a, ()>,
+}
+
+fn is_plain(text: &str) -> bool {
+    // Android's input command only knows ASCII, and turns "%s" into a space.
+    !text.is_empty() && text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) && !text.contains("%s")
+}
+
+fn quote(text: &str) -> Result<String> {
+    let quoted = shlex::try_quote(text).map_err(|_| Error::Phone("Text cannot contain a null character.".into()))?;
+    Ok(quoted.into_owned())
+}

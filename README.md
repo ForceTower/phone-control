@@ -4,16 +4,21 @@ An MCP server that lets an agent see and control real iPhones, iPads and Android
 
 ## Requirements
 
-- Python 3.11 or later
+- macOS, and Rust 1.100 or later to build it
 - **iPhone and iPad:** iOS or iPadOS 27 or later, connected by USB, trusted and in Developer Mode, with the developer disk image mounted (Xcode does this when it prepares the device). "Enable UI Automation" can stay off
 - **Android:** USB debugging turned on, and `adb` on the `PATH` or in the Android SDK folder. Emulators work too
 
 ## Install
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-claude mcp add --scope user phone-control -- "$PWD/.venv/bin/phone-control"
+cargo install --git https://github.com/ForceTower/phone-control
+```
+
+Then add it to your agent:
+
+```sh
+claude mcp add --scope user phone-control -- ~/.cargo/bin/phone-control
+codex mcp add phone-control -- ~/.cargo/bin/phone-control
 ```
 
 ## Tools
@@ -37,9 +42,9 @@ If an app crashes during an action, the tool returns an error with a summary of 
 
 ## How it works
 
-| Job | iPhone | Android |
+| Job | iPhone and iPad | Android |
 |---|---|---|
-| Connection | A tunnel inside the server, from [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) | `adb` |
+| Connection | A tunnel inside the server, from [idevice](https://github.com/jkcoxson/idevice) | `adb` |
 | Reading the screen | `axAuditDaemon.remoteAXService` | `uiautomator dump` |
 | Touches and buttons | `coredevice.hid.indigo` | `input` |
 | Typing | Clipboard, then ⌘V from a virtual keyboard | `input text`, or clipboard and paste for text beyond ASCII |
@@ -50,15 +55,17 @@ If an app crashes during an action, the tool returns an error with a summary of 
 - Typing can briefly replace the phone's clipboard. Text is put back afterwards, but a copied image is lost.
 - Face ID, fingerprints and passcodes still need a person.
 - There are no two-finger gestures, such as pinch.
-- **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. Several devices take turns rather than running at once. The contents of Home Screen widgets are not listed; use `screenshot`.
+- **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. The contents of Home Screen widgets are not listed; use `screenshot`.
 - **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
 
 ## Development
 
-`.venv/bin/python -m pytest` covers the screen and crash decoders and needs no phone.
+`cargo test` covers decoding, matching and orientation, and needs no phone.
 
-`phone_control/clipboard.jar` is built from `android-helper/Clipboard.java` by `android-helper/build.sh`, which needs a JDK and the Android SDK.
+`assets/clipboard.jar` is built from `android-helper/Clipboard.java` by `android-helper/build.sh`, which needs a JDK and the Android SDK.
 
 ## License
 
-GPL-3.0-or-later, the same as pymobiledevice3. See [LICENSE](LICENSE).
+Copyright (C) 2026 João Sena, https://github.com/ForceTower/phone-control
+
+GPL-3.0-or-later. You may use, change and share it, as long as you keep this notice and share your version under the same license. See [LICENSE](LICENSE).
