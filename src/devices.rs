@@ -128,11 +128,17 @@ impl Phone {
         }
     }
 
-    pub async fn set_display(&self, on: bool) -> Result<()> {
+    pub async fn set_display(&self, on: bool) -> Result<&'static str> {
         match self {
-            Self::Apple(_) => Err(Error::Phone("Only Android phones can work with the display off.".into())),
-            Self::Android(phone) => phone.set_display(on).await,
+            Self::Apple(phone) => phone.set_display(on).await?,
+            Self::Android(phone) => phone.set_display(on).await?,
         }
+        Ok(match (self, on) {
+            (Self::Apple(_), true) => "The display is no longer dimmed.",
+            (Self::Apple(_), false) => "The display is at its lowest brightness. iOS cannot turn it off.",
+            (Self::Android(_), true) => "The display is on.",
+            (Self::Android(_), false) => "The display is off, and the phone is still unlocked.",
+        })
     }
 
     pub async fn launch_app(

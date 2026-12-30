@@ -322,14 +322,14 @@ impl PhoneControl {
     }
 
     #[tool(
-        description = "Android only: turn the display off while the phone stays unlocked and keeps working, or back \
-                          on. Every other tool works with it off. It comes back on by itself 5 minutes after the last \
-                          action. Use it when the user asks for it."
+        description = "Turn the display off while the phone stays unlocked and keeps working, or back on. iPhones and \
+                          iPads cannot turn it off, so they go to their lowest brightness. Every other tool still \
+                          works. It comes back by itself 5 minutes after the last action. Use it when the user asks \
+                          for it."
     )]
     async fn set_display(&self, Parameters(SetDisplay { on, device }): Parameters<SetDisplay>) -> Answer {
         let changed = async { self.phones.get(device.as_deref()).await?.set_display(on).await };
-        changed.await.map_err(|error: Error| error.to_string())?;
-        Ok(if on { "The display is on." } else { "The display is off, and the phone is still unlocked." }.into())
+        changed.await.map(Into::into).map_err(|error: Error| error.to_string())
     }
 
     #[tool(description = "Open an app by its iOS bundle id or Android package name. restart closes it first, as \

@@ -46,7 +46,7 @@ From then on the cable is used when it is plugged in, and Wi-Fi when it is not. 
 | `scroll`, `drag` | Scrolls, or drags between two positions. Dragging from the top or bottom edge does system swipes, such as going Home |
 | `type_text` | Types into the focused field, accents included |
 | `press_button` | Home, lock, volume, and back on Android |
-| `set_display` | Android only: turns the display off while the phone keeps working, or back on |
+| `set_display` | Turns an Android phone's display off while it keeps working, or back on. iPhones and iPads go to their lowest brightness instead |
 | `wait_for` | Waits until an element appears or disappears, up to a timeout |
 | `launch_app`, `list_apps` | Opens an app, or lists the installed ones. `options` passes iOS environment variables or Android string extras to a debug build, and `arguments` passes iOS launch arguments |
 | `open_link` | Opens a web page or deep link. On iOS a deep link also needs its app's bundle id |
@@ -55,7 +55,11 @@ With one phone connected, tools use it automatically. With several, pass `device
 
 If an app crashes during an action, the tool returns an error with a summary of the crash.
 
-An Android phone stays awake, and so unlocked, until 5 minutes after the last action. No setting is changed. With the display off it looks asleep but is still unlocked, so keep it somewhere safe. The display comes back on after the same 5 minutes, or when the connection is lost.
+A device stays awake, and so unlocked, until about 5 minutes after the last action. After that it goes to sleep as usual. No setting is changed.
+
+An Android phone can also work with its display off. It then looks asleep but is still unlocked, so keep it somewhere safe. The display comes back on after the same 5 minutes, or when the connection is lost.
+
+iPhones and iPads can only be dimmed, as no way to turn off their display without locking them is known. The brightness goes back to within a few percent of what it was after the same 5 minutes, or when the server closes. If the connection is lost or the device is locked first, it can stay dim; use `set_display` again or raise it by hand.
 
 ## How it works
 

@@ -16,6 +16,7 @@ use idevice::{
     },
     core_device_proxy::CoreDeviceProxy,
     crashreportcopymobile::CrashReportCopyMobileClient,
+    diagnostics_relay::DiagnosticsRelayClient,
     provider::{IdeviceProvider, UsbmuxdProvider},
     rsd::RsdHandshake,
     tcp::handle::AdapterHandle,
@@ -26,7 +27,7 @@ use regex::Regex;
 use tokio::{
     sync::Mutex,
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -47,6 +48,11 @@ const CLIPBOARD: &str = "general";
 const CONSUMER_PAGE: u64 = 0x0C;
 const BUTTONS: [(&str, u64); 4] = [("home", 0x40), ("lock", 0x30), ("volume_up", 0xE9), ("volume_down", 0xEA)];
 const BUTTON_HOLD: Duration = Duration::from_millis(50);
+const BRIGHTNESS_UP: u64 = 0x6F;
+const BRIGHTNESS_DOWN: u64 = 0x70;
+const BRIGHTNESS_STEPS: u32 = 16;
+const BRIGHTNESS_SETTLE: Duration = Duration::from_millis(350);
+const SMALLEST_DROP: f64 = 0.003;
 
 const KEY_A: u16 = 0x04;
 const KEY_V: u16 = 0x19;
@@ -66,6 +72,10 @@ const TOUCH_DELIVERY: Duration = Duration::from_millis(100);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(40);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+const STAY_AWAKE: Duration = Duration::from_secs(5 * 60);
+// The shortest auto-lock setting is 30 seconds.
+const NUDGE_INTERVAL: Duration = Duration::from_secs(20);
+const NUDGE_TIMEOUT: Duration = Duration::from_secs(5);
 const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(600);
 const PASTE_SETTLE: Duration = Duration::from_millis(500);
 const READ_PATIENCE: Duration = Duration::from_secs(6);
@@ -80,9 +90,19 @@ static OPERATIONS: LazyLock<TaskTracker> = LazyLock::new(TaskTracker::new);
 type Stream = Box<dyn ReadWrite>;
 type Operation<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+#[derive(Clone)]
 pub struct IPhone {
     udid: String,
     connection: Arc<Mutex<Option<Connection>>>,
+    // Set while a task keeps the device awake.
+    awake_until: Arc<Mutex<Option<Instant>>>,
+    dimmed: Arc<Mutex<Option<Dimmed>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Dimmed {
+    from: f64,
+    steps: u32,
 }
 
 pub async fn list() -> Vec<(String, String)> {
@@ -145,7 +165,29 @@ pub async fn finish() {
 
 impl IPhone {
     pub fn new(udid: String) -> Self {
-        Self { udid, connection: Arc::default() }
+        Self { udid, connection: Arc::default(), awake_until: Arc::default(), dimmed: Arc::default() }
+    }
+
+    pub async fn set_display(&self, on: bool) -> Result<()> {
+        let dimmed = self.dimmed.clone();
+        self.run(move |phone| {
+            Box::pin(async move {
+                if !phone.is_lit().await? {
+                    return Err(Error::Phone("The device is asleep. Wake it with press_button lock.".into()));
+                }
+                let mut dimmed = dimmed.lock().await;
+                if !on {
+                    let now = phone.dim().await?;
+                    dimmed.get_or_insert(now);
+                    return Ok(());
+                }
+                match dimmed.take() {
+                    Some(earlier) => phone.undim(earlier).await,
+                    None => phone.leave_lowest_brightness().await,
+                }
+            })
+        })
+        .await
     }
 
     pub async fn read_screen(&self) -> Result<Screen> {
@@ -227,17 +269,7 @@ impl IPhone {
         let Some(&(_, usage)) = BUTTONS.iter().find(|(button, _)| *button == name) else {
             return Err(Error::Phone(format!("An iPhone has no {name} button. Tap the on-screen one instead.")));
         };
-        self.run(move |phone| {
-            Box::pin(async move {
-                let mut hid: IndigoHidClient<Stream> = phone.service().await?;
-                hid.send_button(CONSUMER_PAGE, usage, ButtonState::Down).await?;
-                sleep(BUTTON_HOLD).await;
-                hid.send_button(CONSUMER_PAGE, usage, ButtonState::Up).await?;
-                sleep(TOUCH_DELIVERY).await;
-                Ok(())
-            })
-        })
-        .await
+        self.run(move |phone| Box::pin(phone.press_consumer(usage, 1))).await
     }
 
     pub async fn launch_app(
@@ -323,7 +355,56 @@ impl IPhone {
             }
             result
         });
-        task.await.unwrap_or_else(|error| Err(Error::Connection(error.to_string())))
+        let result = task.await.unwrap_or_else(|error| Err(Error::Connection(error.to_string())));
+        self.keep_awake().await;
+        result
+    }
+
+    async fn keep_awake(&self) {
+        let previous = self.awake_until.lock().await.replace(Instant::now() + STAY_AWAKE);
+        if previous.is_none() {
+            let phone = self.clone();
+            // Tracked, so that the server restores the brightness before it exits.
+            OPERATIONS.spawn(async move {
+                phone.stay_awake().await;
+                phone.undim().await;
+            });
+        }
+    }
+
+    async fn stay_awake(&self) {
+        loop {
+            tokio::select! {
+                () = sleep(NUDGE_INTERVAL) => {}
+                () = STOPPING.cancelled() => return,
+            }
+            let mut connection = self.connection.lock().await;
+            let mut awake_until = self.awake_until.lock().await;
+            if awake_until.is_none_or(|end| Instant::now() >= end) {
+                *awake_until = None;
+                return;
+            }
+            drop(awake_until);
+            if connection.is_none() {
+                *connection = Connection::open(&self.udid).await.ok();
+            }
+            let Some(open) = connection.as_mut() else { continue };
+            match timeout(NUDGE_TIMEOUT, open.nudge()).await {
+                Ok(Ok(())) => {}
+                // The cable may have been pulled, so the next round connects again.
+                _ => *connection = None,
+            }
+        }
+    }
+
+    async fn undim(&self) {
+        let mut connection = self.connection.lock().await;
+        let mut dimmed = self.dimmed.lock().await;
+        let (Some(open), Some(earlier)) = (connection.as_mut(), *dimmed) else { return };
+        // The keys may wake a sleeping device, so that one stays dim until the next set_display.
+        if matches!(open.is_lit().await, Ok(true)) && open.undim(earlier).await.is_ok() {
+            *dimmed = None;
+        }
     }
 }
 
@@ -393,25 +474,79 @@ impl Connection {
         })
     }
 
-    async fn panel(&mut self) -> Result<Panel> {
+    async fn built_in_displays(&mut self) -> Result<Vec<Dictionary>> {
         let mut info: DeviceInfo = self.service().await?;
         let reply = info.0.invoke_with_plist("com.apple.coredevice.feature.getdisplayinfo", Dictionary::new()).await?;
-        let displays = reply.as_dictionary().and_then(|reply| reply.get("displays")?.as_array());
-        let built_in: Vec<_> = displays
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_dictionary)
-            .filter(|display| display.get("external").and_then(Value::as_boolean) != Some(true))
-            .collect();
-        let is_lit = |display: &&&Dictionary| {
-            display.get("backlightState").and_then(Value::as_string).is_some_and(|state| state != "off")
-        };
-        built_in
-            .iter()
-            .find(is_lit)
-            .or(built_in.first())
-            .and_then(|display| Panel::from_display(display))
-            .ok_or_else(|| Error::Connection("it did not describe its screen".into()))
+        let displays = reply.into_dictionary().and_then(|mut reply| reply.remove("displays")?.into_array());
+        let displays = displays.into_iter().flatten().filter_map(Value::into_dictionary);
+        Ok(displays.filter(|display| display.get("external").and_then(Value::as_boolean) != Some(true)).collect())
+    }
+
+    async fn panel(&mut self) -> Result<Panel> {
+        let displays = self.built_in_displays().await?;
+        let display = displays.iter().find(|display| is_lit(display)).or(displays.first());
+        display.and_then(Panel::from_display).ok_or_else(|| Error::Connection("it did not describe its screen".into()))
+    }
+
+    // Connecting a touchscreen restarts the auto-lock timer. Apple's own power assertions do not.
+    async fn nudge(&mut self) -> Result<()> {
+        // A device that is off was locked on purpose, so it must not light up again.
+        if self.is_lit().await? {
+            self.touchscreen().await?;
+        }
+        Ok(())
+    }
+
+    async fn is_lit(&mut self) -> Result<bool> {
+        Ok(self.built_in_displays().await?.iter().any(is_lit))
+    }
+
+    async fn press_consumer(&mut self, usage: u64, times: u32) -> Result<()> {
+        let mut hid: IndigoHidClient<Stream> = self.service().await?;
+        for _ in 0..times {
+            press_consumer(&mut hid, usage).await?;
+        }
+        sleep(TOUCH_DELIVERY).await;
+        Ok(())
+    }
+
+    async fn brightness_keys(&mut self) -> Result<BrightnessKeys> {
+        Ok(BrightnessKeys { hid: self.service().await?, diagnostics: self.service().await? })
+    }
+
+    async fn dim(&mut self) -> Result<Dimmed> {
+        let mut keys = self.brightness_keys().await?;
+        let mut levels = vec![keys.level().await?];
+        for _ in 0..BRIGHTNESS_STEPS {
+            levels.push(keys.press(BRIGHTNESS_DOWN, 1).await?);
+            if has_stopped_dimming(&levels) {
+                break;
+            }
+        }
+        Ok(Dimmed { from: levels[0], steps: steps_dimmed(&levels) })
+    }
+
+    async fn undim(&mut self, Dimmed { from, steps }: Dimmed) -> Result<()> {
+        if steps == 0 {
+            return Ok(());
+        }
+        let mut keys = self.brightness_keys().await?;
+        // The slider may have been between two steps, so stop at the closer one.
+        let below = keys.press(BRIGHTNESS_UP, steps - 1).await?;
+        let above = keys.press(BRIGHTNESS_UP, 1).await?;
+        if (from - below).abs() < (above - from).abs() {
+            keys.press(BRIGHTNESS_DOWN, 1).await?;
+        }
+        Ok(())
+    }
+
+    // For a display left dim by a server that is gone, so the earlier brightness is unknown.
+    async fn leave_lowest_brightness(&mut self) -> Result<()> {
+        let mut keys = self.brightness_keys().await?;
+        let levels = [keys.level().await?, keys.press(BRIGHTNESS_DOWN, 1).await?];
+        let steps = if steps_dimmed(&levels) == 0 { BRIGHTNESS_STEPS / 2 } else { 1 };
+        keys.press(BRIGHTNESS_UP, steps).await?;
+        Ok(())
     }
 
     async fn settled_screen(&mut self) -> Result<Screen> {
@@ -612,6 +747,56 @@ impl Connection {
     }
 }
 
+async fn press_consumer(hid: &mut IndigoHidClient<Stream>, usage: u64) -> Result<()> {
+    hid.send_button(CONSUMER_PAGE, usage, ButtonState::Down).await?;
+    sleep(BUTTON_HOLD).await;
+    hid.send_button(CONSUMER_PAGE, usage, ButtonState::Up).await?;
+    sleep(BUTTON_HOLD).await;
+    Ok(())
+}
+
+struct BrightnessKeys {
+    hid: IndigoHidClient<Stream>,
+    diagnostics: DiagnosticsRelayClient,
+}
+
+impl BrightnessKeys {
+    async fn press(&mut self, usage: u64, times: u32) -> Result<f64> {
+        for _ in 0..times {
+            press_consumer(&mut self.hid, usage).await?;
+        }
+        sleep(BRIGHTNESS_SETTLE).await;
+        self.level().await
+    }
+
+    async fn level(&mut self) -> Result<f64> {
+        let backlight = self.diagnostics.ioregistry(None, None, Some("AppleARMBacklight")).await?;
+        let level = backlight.as_ref().and_then(|backlight| {
+            let level = backlight.get("IODisplayParameters")?.as_dictionary()?.get("brightness")?.as_dictionary()?;
+            let number = |key| Some(level.get(key)?.as_unsigned_integer()? as f64);
+            Some(number("value")? / number("max")?)
+        });
+        level.ok_or_else(|| Error::Phone("The device did not report its brightness.".into()))
+    }
+}
+
+// The reported level does not follow the slider evenly and drifts with the light in the room, so steps are counted.
+fn drops(levels: &[f64]) -> impl DoubleEndedIterator<Item = f64> {
+    levels.windows(2).map(|pair| pair[0] - pair[1])
+}
+
+fn has_stopped_dimming(levels: &[f64]) -> bool {
+    levels.len() > 2 && drops(levels).rev().take(2).all(|drop| drop < SMALLEST_DROP)
+}
+
+fn steps_dimmed(levels: &[f64]) -> u32 {
+    drops(levels).filter(|drop| *drop >= SMALLEST_DROP).count() as u32
+}
+
+fn is_lit(display: &Dictionary) -> bool {
+    display.get("backlightState").and_then(Value::as_string).is_some_and(|state| state != "off")
+}
+
 async fn touch(
     hid: &mut IndigoHidClient<Stream>,
     point: (f64, f64),
@@ -662,4 +847,25 @@ fn keyboard_failed(error: MainKeyboardError) -> Error {
 
 fn dictionary<const N: usize>(entries: [(&str, Value); N]) -> Dictionary {
     entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_the_presses_that_dimmed_the_display() {
+        let on_a_step = [0.275, 0.269, 0.256, 0.231, 0.198, 0.163, 0.128, 0.064, 0.011, 0.012, 0.011];
+        assert!(!has_stopped_dimming(&on_a_step[..10]));
+        assert!(has_stopped_dimming(&on_a_step));
+        assert_eq!(steps_dimmed(&on_a_step), 8);
+
+        let between_steps = [0.069, 0.017, 0.011, 0.011, 0.012];
+        assert!(has_stopped_dimming(&between_steps));
+        assert_eq!(steps_dimmed(&between_steps), 2);
+
+        let already_lowest = [0.011, 0.012, 0.011];
+        assert!(has_stopped_dimming(&already_lowest));
+        assert_eq!(steps_dimmed(&already_lowest), 0);
+    }
 }
