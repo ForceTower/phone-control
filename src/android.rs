@@ -44,6 +44,7 @@ const CONNECT_PATIENCE: Duration = Duration::from_secs(15);
 pub const HELPER: &str = "/data/local/tmp/phone-control.jar";
 const HELPER_CONTENTS: &[u8] = include_bytes!("../assets/helper.jar");
 const PNG_START: &[u8] = b"\x89PNG";
+const ALLOW: &str = "Unlock it and accept the USB debugging prompt on its screen. If there is none, plug it in again.";
 
 static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").expect("valid pattern"));
 
@@ -59,6 +60,7 @@ pub struct AndroidPhone {
 pub struct Attached {
     pub id: String,
     pub is_ready: bool,
+    needs_permission: bool,
     is_usb: bool,
     name: String,
 }
@@ -89,10 +91,19 @@ pub async fn list() -> Vec<(String, String)> {
     found
 }
 
+// A phone that is new to this computer cannot be used yet, and looks as if it were not connected.
+pub async fn missing_permission(id: Option<&str>) -> Option<String> {
+    let attached = attached().await.unwrap_or_default();
+    let waiting = attached.iter().find(|phone| phone.needs_permission && id.is_none_or(|id| phone.id == id))?;
+    Some(format!("The Android phone {} is connected, but does not allow this computer yet. {ALLOW}", waiting.id))
+}
+
 pub async fn pair_connected() -> Vec<(String, Result<()>)> {
     let mut results = Vec::new();
     for phone in attached().await.unwrap_or_default() {
-        if phone.is_ready && phone.is_usb {
+        if phone.needs_permission {
+            results.push((format!("{} {}", phone.name, phone.id), Err(Error::Phone(ALLOW.into()))));
+        } else if phone.is_ready && phone.is_usb {
             let result = pair(&phone).await;
             results.push((phone.name, result));
         }
@@ -124,6 +135,12 @@ async fn pair(phone: &Attached) -> Result<()> {
         ));
     }
     keep_only_usb(&phone.id).await?;
+    // Turning on wireless debugging can make adb connect to a phone it already knew.
+    for other in attached().await? {
+        if android_wifi::serial_of(&other.id) == Some(&phone.id) {
+            android_wifi::disconnect(&other.id).await;
+        }
+    }
     android_wifi::remember(&phone.id, &phone.name)
 }
 
@@ -150,6 +167,7 @@ fn parse_devices(output: &str) -> Vec<Attached> {
         Some(Attached {
             id: id.into(),
             is_ready: state == "device",
+            needs_permission: state == "unauthorized",
             is_usb: words.any(|word| word.starts_with("usb:")),
             name: name.replace('_', " "),
         })
@@ -554,8 +572,13 @@ mod tests {
             SERIAL                 device usb:1X product:p model:Test_Phone device:d transport_id:1\n\
             OTHER                  unauthorized usb:2X transport_id:2\n\
             adb-SERIAL-aaaaaa._adb-tls-connect._tcp device product:p model:Test_Phone device:d transport_id:3\n\n";
-        let phone =
-            |id: &str, is_ready, is_usb, name: &str| Attached { id: id.into(), is_ready, is_usb, name: name.into() };
+        let phone = |id: &str, is_ready, is_usb, name: &str| Attached {
+            id: id.into(),
+            is_ready,
+            needs_permission: !is_ready,
+            is_usb,
+            name: name.into(),
+        };
         let expected = [
             phone("SERIAL", true, true, "Test Phone"),
             phone("OTHER", false, true, "Android phone"),

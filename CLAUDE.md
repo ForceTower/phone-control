@@ -74,6 +74,8 @@ Everything is in `src/`.
 - **Close the Wi-Fi connection when the cable is in.** While a phone is connected twice, the user's own `adb` commands fail with "more than one device".
 - Find phones with macOS's `dns-sd`, not `adb mdns services`. `adb` often lost the phone for over 10 seconds after a disconnect, and a fresh `adb` server did not find it at all, while `dns-sd` answered in 0.03 seconds.
 - A computer allowed to debug over USB is also accepted over wireless debugging, so there is no pairing code.
+- `adb` connects by itself to a phone it already knew once wireless debugging is on, as `adb-<serial>-…._adb-tls-connect._tcp`. `pair` closes that connection.
+- A phone that is new to this computer is `unauthorized` until its prompt is accepted, and must not be reported as not connected. To test this without a phone, put a script named `adb` that prints such a device first on the `PATH`.
 - Labels usually sit in children of the clickable node, so `android_screen.rs` merges them into it.
 - `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through the clipboard, using `helper.jar`, run with `app_process` from `/data/local/tmp`.
 - `android_awake.rs` keeps one `KeepAwake` helper running per phone. It holds a wake lock, since scrcpy's `-w` only works while charging, and does all the timing itself, so the phone recovers even if the server is killed.

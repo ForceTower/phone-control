@@ -2,12 +2,13 @@ use roxmltree::{Document, Node};
 
 use crate::screen::{Element, Screen};
 
-const KINDS: [(&str, &str); 8] = [
+const KINDS: [(&str, &str); 9] = [
     ("Switch", "switch"),
     ("ToggleButton", "switch"),
     ("CheckBox", "checkbox"),
     ("RadioButton", "radio button"),
     ("EditText", "text field"),
+    ("AutoCompleteTextView", "text field"),
     ("SeekBar", "slider"),
     ("ImageButton", "button"),
     ("Button", "button"),
@@ -198,10 +199,16 @@ mod tests {
             node("[0,0][100,40]", &format!("text='Ana' hint='Name' {FIELD}"), ""),
             node("[0,50][100,90]", &format!("text='abc' hint='Password' password='true' {FIELD}"), ""),
             node("[0,100][100,140]", &format!("text='City' hint='City' {FIELD}"), ""),
+            node("[0,150][100,190]", "text='abc' class='android.widget.AutoCompleteTextView' clickable='true'", ""),
         ];
         assert_eq!(
             summary(&read(&fields)),
-            [("text field", "Name", "Ana"), ("text field", "Password", "(hidden)"), ("text field", "City", "")]
+            [
+                ("text field", "Name", "Ana"),
+                ("text field", "Password", "(hidden)"),
+                ("text field", "City", ""),
+                ("text field", "", "abc"),
+            ]
         );
     }
 

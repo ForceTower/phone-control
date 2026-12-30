@@ -13,6 +13,7 @@ use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 
 use crate::{
+    android,
     android_awake::Display,
     devices::{self, Phones},
     error::Error,
@@ -216,7 +217,8 @@ impl ServerHandler for PhoneControl {
 impl PhoneControl {
     #[tool(description = "List the connected phones and their ids.", annotations(read_only_hint = true))]
     async fn list_devices(&self) -> String {
-        let devices: Vec<_> = devices::list().await.iter().map(ToString::to_string).collect();
+        let mut devices: Vec<_> = devices::list().await.iter().map(ToString::to_string).collect();
+        devices.extend(android::missing_permission(None).await);
         if devices.is_empty() { "No phones are connected.".into() } else { devices.join("\n") }
     }
 

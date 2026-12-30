@@ -41,6 +41,9 @@ impl Phones {
         let device = match (devices.len(), id) {
             (1, _) => devices.remove(0),
             (0, id) => {
+                if let Some(problem) = android::missing_permission(id).await {
+                    return Err(Error::Phone(problem));
+                }
                 let wanted = id.map_or("No phone is".into(), |id| format!("The phone {id} is"));
                 return Err(Error::Phone(format!(
                     "{wanted} not connected. Check the cable, and that the phone trusts this computer. If it is paired for \

@@ -101,7 +101,10 @@ async fn keep_dark(dark: bool) -> Result<(), Box<dyn Error>> {
     phones.retain(|(id, _)| wanted.as_ref().is_none_or(|wanted| id == wanted));
     let (id, name) = match &phones[..] {
         [phone] => phone.clone(),
-        [] => return Err("no such Android phone is connected".into()),
+        [] => {
+            let problem = android::missing_permission(wanted.as_deref()).await;
+            return Err(problem.unwrap_or_else(|| "no such Android phone is connected".into()).into());
+        }
         several => {
             let ids: Vec<_> = several.iter().map(|(id, name)| format!("  {id}  {name}")).collect();
             return Err(
