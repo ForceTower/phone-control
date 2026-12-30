@@ -1,6 +1,17 @@
-use std::fmt;
+use std::{fmt, sync::LazyLock};
 
-use idevice::IdeviceError;
+use idevice::{IdeviceError, core_device::CoreDeviceError};
+use regex::Regex;
+
+const DETAIL_LIMIT: usize = 300;
+
+static REASON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""NSLocalizedFailureReason": String\("((?:[^"\\]|\\.)*)"\)"#).expect("valid pattern")
+});
+static DESCRIPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#""(?:NSLocalizedDescription|NSDebugDescription)": String\("((?:[^"\\]|\\.)*)"\)"#)
+        .expect("valid pattern")
+});
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -26,12 +37,40 @@ impl fmt::Display for Error {
 
 impl From<IdeviceError> for Error {
     fn from(error: IdeviceError) -> Self {
-        Self::Connection(error.to_string())
+        match error {
+            IdeviceError::CoreDevice(CoreDeviceError::DeviceError(detail)) => {
+                Self::Phone(format!("The device refused: {}", reason(&detail)))
+            }
+            error => Self::Connection(error.to_string()),
+        }
     }
 }
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::Connection(error.to_string())
+    }
+}
+
+// The crate only hands over the device's error as debug text, with kilobytes of raw data in it.
+fn reason(detail: &str) -> String {
+    match REASON.captures(detail).or_else(|| DESCRIPTION.captures(detail)) {
+        Some(found) => found[1].replace("\\\"", "\""),
+        None => detail.chars().take(DETAIL_LIMIT).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_reason_a_device_gives() {
+        let failure = r#""NSLocalizedFailureReason": String("The app \"x\" is not installed.")"#;
+        let description = r#""NSLocalizedDescription": String("The application failed to launch.")"#;
+        let both = format!("Dictionary({{\"code\": Integer(1), {description}, {failure}}})");
+        assert_eq!(reason(&both), "The app \"x\" is not installed.");
+        assert_eq!(reason(description), "The application failed to launch.");
+        assert_eq!(reason(&"9, ".repeat(1000)).len(), DETAIL_LIMIT);
     }
 }

@@ -1,0 +1,26 @@
+[tools]
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
+
+[tasks.test]
+description = "Run the tests; no phone needed"
+run = "cargo test"
+
+[tasks.fix]
+description = "Format the code"
+run = "cargo fmt"
+
+[tasks.check]
+description = "Check formatting, lint and test"
+run = [
+    "cargo fmt --check",
+    "cargo clippy --all-targets -- -D warnings",
+    "cargo test",
+]
+
+[tasks.install]
+description = "Update the copy agents run, in ~/.cargo/bin"
+run = "cargo install --path ."
+
+[tasks.helper]
+description = "Rebuild the Android clipboard helper; needs a JDK and the Android SDK"
+run = "./android-helper/build.sh"

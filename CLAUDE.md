@@ -4,12 +4,13 @@ MCP server that drives real phones: iPhones and iPads (iOS 27+, USB) through pri
 
 ## Commands
 
+`mise` manages the Rust version and the tasks.
+
 ```sh
-cargo test                          # decoding, matching and orientation; no phone needed
-cargo clippy --all-targets          # keep it free of warnings
-cargo fmt
-cargo install --path .              # updates the copy agents run, in ~/.cargo/bin
-./android-helper/build.sh           # rebuild clipboard.jar after changing Clipboard.java
+mise run check      # formatting, lint and tests; no phone needed. Keep it passing
+mise run fix        # format
+mise run install    # update the copy agents run, in ~/.cargo/bin
+mise run helper     # rebuild clipboard.jar after changing Clipboard.java
 ```
 
 A running MCP client keeps the old version until its server is restarted.

@@ -60,9 +60,9 @@ If an app crashes during an action, the tool returns an error with a summary of 
 
 ## Development
 
-`cargo test` covers decoding, matching and orientation, and needs no phone.
+With [mise](https://mise.jdx.dev), `mise install` gets the right Rust version, and `mise run check` runs the formatting, lint and test checks. They need no phone. `mise tasks` lists the rest.
 
-`assets/clipboard.jar` is built from `android-helper/Clipboard.java` by `android-helper/build.sh`, which needs a JDK and the Android SDK.
+`assets/clipboard.jar` is built from `android-helper/Clipboard.java` by `mise run helper`, which needs a JDK and the Android SDK.
 
 ## License
 
