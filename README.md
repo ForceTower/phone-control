@@ -59,6 +59,17 @@ A device stays awake, and so unlocked, until about 5 minutes after the last acti
 
 An Android phone can also work with its display off. It then looks asleep but is still unlocked, so keep it somewhere safe. The display comes back on after the same 5 minutes, or when the connection is lost.
 
+To go past the 5 minutes, ask to keep the display off indefinitely. It then stays off, with the phone awake, until you ask for it back on, press the power button, close the agent or lose the connection.
+
+For an Android phone that stays plugged in, there is also a command that needs no agent:
+
+```sh
+phone-control screen-off    # display off, phone awake
+phone-control screen-on     # back to normal
+```
+
+It runs on the phone itself, so it goes on without the computer until `screen-on`, the power button or a restart. A phone that was unlocked stays unlocked all that time.
+
 iPhones and iPads can only be dimmed, as no way to turn off their display without locking them is known. The brightness goes back to within a few percent of what it was after the same 5 minutes, or when the server closes. If the connection is lost or the device is locked first, it can stay dim; use `set_display` again or raise it by hand.
 
 ## How it works

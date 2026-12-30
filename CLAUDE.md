@@ -77,6 +77,8 @@ Everything is in `src/`.
 - Labels usually sit in children of the clickable node, so `android_screen.rs` merges them into it.
 - `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through the clipboard, using `helper.jar`, run with `app_process` from `/data/local/tmp`.
 - `android_awake.rs` keeps one `KeepAwake` helper running per phone. It holds a wake lock, since scrcpy's `-w` only works while charging, and does all the timing itself, so the phone recovers even if the server is killed.
+- The helper exits with code 3 once the phone sleeps, so the power button also ends a display kept off indefinitely. The server must not turn the display off again after that; `display_after` decides.
+- `phone-control screen-off` starts a second, detached helper (`KeepAwake forever`) that outlives the connection. `set_display` stops it, so the latest request wins.
 - **The helper must ignore SIGHUP.** Android sends it when the connection is lost. Without that the helper dies, the display stays off and the phone falls asleep and locks. After changing it, test by dropping the connection while the display is off and waiting past the phone's screen timeout.
 - `DisplayManager.requestDisplayPower` looks like the right way to turn the display off, but its signature changed in Android 17 and scrcpy found it unreliable. `DisplayPower.java` uses `SurfaceControl` as scrcpy does.
 - An empty text field reports its hint as its text.

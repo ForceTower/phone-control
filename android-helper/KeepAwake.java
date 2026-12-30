@@ -11,46 +11,89 @@ import java.util.concurrent.TimeUnit;
 public final class KeepAwake {
     private static final int RENEW = 'r';
     private static final int DARK = 'd';
+    private static final int KEPT_DARK = 'k';
     private static final int LIT = 'l';
     private static final int END = -1;
+
+    private static final int ASLEEP = 3;
+    private static final long TICK = 1000;
 
     private static boolean isDark;
 
     @SuppressWarnings("deprecation")
     public static void main(String[] args) throws Exception {
-        long patience = Long.parseLong(args[0]);
         Looper.prepareMainLooper();
         PowerManager power = (PowerManager) ShellContext.create().getSystemService(Context.POWER_SERVICE);
         PowerManager.WakeLock lock = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "phone-control:awake");
         lock.setReferenceCounted(false);
 
+        if (args[0].equals("forever")) {
+            keepDark(power, lock);
+        } else if (args[0].equals("light")) {
+            System.out.println(answer(power, true));
+        } else {
+            serve(power, lock, Long.parseLong(args[0]));
+        }
+        System.exit(0);
+    }
+
+    private static void keepDark(PowerManager power, PowerManager.WakeLock lock) throws InterruptedException {
+        lock.acquire();
+        String answer = answer(power, false);
+        System.out.println(answer);
+        // The power button ends it.
+        while (answer.equals("done") && power.isInteractive()) {
+            Thread.sleep(TICK);
+        }
+    }
+
+    private static String answer(PowerManager power, boolean on) {
+        if (!power.isInteractive()) {
+            return "asleep";
+        }
+        return setDisplay(on) ? "done" : "failed";
+    }
+
+    private static void serve(PowerManager power, PowerManager.WakeLock lock, long patience)
+            throws InterruptedException {
         BlockingQueue<Integer> commands = new LinkedBlockingQueue<>();
         new Thread(() -> read(commands)).start();
-        long renewed = SystemClock.elapsedRealtime();
+        long deadline = SystemClock.elapsedRealtime() + patience;
+        boolean isKept = false;
+        boolean isConnected = true;
         while (true) {
-            Integer command = commands.poll(patience, TimeUnit.MILLISECONDS);
-            if (command == null || command == END) {
-                // A phone that was locked in the meantime manages its own display.
-                if (isDark && power.isInteractive()) {
-                    setDisplay(true);
+            Integer command = commands.poll(TICK, TimeUnit.MILLISECONDS);
+            if (command == null) {
+                // The power button ends everything, and a sleeping phone manages its own display.
+                if (!power.isInteractive()) {
+                    System.exit(ASLEEP);
                 }
-                isDark = false;
-                if (command != null) {
-                    // The phone may only have changed from USB to Wi-Fi, so keep it awake until the time is up.
-                    Thread.sleep(Math.max(0, renewed + patience - SystemClock.elapsedRealtime()));
+                if (!isKept && lock.isHeld() && SystemClock.elapsedRealtime() >= deadline) {
+                    light();
+                    lock.release();
+                }
+                if (!isConnected && !lock.isHeld()) {
                     System.exit(0);
                 }
-                lock.release();
             } else if (command == RENEW) {
-                renewed = SystemClock.elapsedRealtime();
+                deadline = SystemClock.elapsedRealtime() + patience;
                 lock.acquire();
-            } else if (command == DARK || command == LIT) {
-                if (power.isInteractive()) {
-                    System.out.println(setDisplay(command == LIT) ? "done" : "failed");
-                } else {
-                    System.out.println("asleep");
-                }
+            } else if (command == END) {
+                light();
+                // The phone may only have changed from USB to Wi-Fi, so keep it awake for a while.
+                deadline = isKept ? SystemClock.elapsedRealtime() + patience : deadline;
+                isKept = false;
+                isConnected = false;
+            } else {
+                isKept = command == KEPT_DARK;
+                System.out.println(answer(power, command == LIT));
             }
+        }
+    }
+
+    private static void light() {
+        if (isDark) {
+            setDisplay(true);
         }
     }
 

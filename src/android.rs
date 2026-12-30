@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use crate::{
-    android_awake::KeepAwake,
+    android_awake::{self, Display, KeepAwake},
     android_screen::parse_dump,
     android_wifi,
     crash::describe_logcat,
@@ -206,9 +206,18 @@ impl AndroidPhone {
         Self { serial, lock: Mutex::default(), transport, helper: OnceCell::new(), awake: Mutex::default() }
     }
 
-    pub async fn set_display(&self, on: bool) -> Result<()> {
+    pub async fn set_display(&self, display: Display) -> Result<()> {
         let _busy = self.reserve().await?;
-        self.awake.lock().await.set_display(on).await
+        // The latest request wins over phone-control screen-off.
+        self.shell(&android_awake::stop_keeping_dark()).await?;
+        self.awake.lock().await.set_display(display).await
+    }
+
+    pub async fn keep_dark(&self, dark: bool) -> Result<()> {
+        let _busy = self.connect().await?;
+        self.install_helper().await?;
+        let command = if dark { android_awake::keep_dark() } else { android_awake::light() };
+        android_awake::check_answer(self.shell(&command).await?.trim())
     }
 
     pub async fn read_screen(&self) -> Result<Screen> {
@@ -335,6 +344,16 @@ impl AndroidPhone {
     }
 
     async fn reserve(&self) -> Result<MutexGuard<'_, ()>> {
+        let busy = self.connect().await?;
+        // The phone still works without this, so a failure must not spoil the action.
+        if self.install_helper().await.is_ok() {
+            let transport = self.transport.read().expect("not poisoned").clone();
+            let _ = self.awake.lock().await.renew(&transport).await;
+        }
+        Ok(busy)
+    }
+
+    async fn connect(&self) -> Result<MutexGuard<'_, ()>> {
         let busy = self.lock.lock().await;
         let attached = attached().await?;
         let is_paired = android_wifi::paired().contains_key(&self.serial);
@@ -358,11 +377,7 @@ impl AndroidPhone {
                     .into(),
             ));
         }
-        self.transport.write().expect("not poisoned").clone_from(&transport);
-        // The phone still works without this, so a failure must not spoil the action.
-        if self.install_helper().await.is_ok() {
-            let _ = self.awake.lock().await.renew(&transport).await;
-        }
+        *self.transport.write().expect("not poisoned") = transport;
         Ok(busy)
     }
 

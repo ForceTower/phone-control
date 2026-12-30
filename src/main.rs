@@ -21,16 +21,19 @@ use std::{env, error::Error, process::exit};
 use rmcp::{ServiceExt, transport::stdio};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::server::PhoneControl;
+use crate::{android::AndroidPhone, screen::ASLEEP, server::PhoneControl};
 
 const USAGE: &str = "\
 Usage: phone-control [command]
 
 With no command, runs the MCP server. Agents start it this way.
 
-  pair      Let the phones and iPads connected by USB be used over Wi-Fi too
-  unpair    Forget them again
-  help      Show this text";
+  pair               Let the phones and iPads connected by USB be used over Wi-Fi too
+  unpair             Forget them again
+  screen-off [id]    Turn an Android phone's display off and keep the phone awake and unlocked.
+                     Lasts until screen-on, its power button or a restart, even without this computer
+  screen-on [id]     Turn it back on
+  help               Show this text";
 
 #[tokio::main]
 async fn main() {
@@ -38,6 +41,8 @@ async fn main() {
         None => run_server().await,
         Some("pair") => pair().await,
         Some("unpair") => unpair().await,
+        Some("screen-off") => keep_dark(true).await,
+        Some("screen-on") => keep_dark(false).await,
         Some("help" | "--help" | "-h") => {
             println!("{USAGE}");
             Ok(())
@@ -87,6 +92,35 @@ async fn pair() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("\nmacOS may ask to let phone-control, or the app you run agents from, find devices on your network.");
+    Ok(())
+}
+
+async fn keep_dark(dark: bool) -> Result<(), Box<dyn Error>> {
+    let wanted = env::args().nth(2);
+    let mut phones = android::list().await;
+    phones.retain(|(id, _)| wanted.as_ref().is_none_or(|wanted| id == wanted));
+    let (id, name) = match &phones[..] {
+        [phone] => phone.clone(),
+        [] => return Err("no such Android phone is connected".into()),
+        several => {
+            let ids: Vec<_> = several.iter().map(|(id, name)| format!("  {id}  {name}")).collect();
+            return Err(
+                format!("several Android phones are connected. Add one of these ids:\n{}", ids.join("\n")).into()
+            );
+        }
+    };
+    AndroidPhone::new(id).keep_dark(dark).await.map_err(|error| match error.to_string() {
+        asleep if asleep == ASLEEP => format!("{name} is asleep. Wake it and try again."),
+        other => other,
+    })?;
+    if dark {
+        println!(
+            "{name}: the display is off, and the phone stays awake. If it is unlocked, it stays unlocked.\nTo end \
+             this, run phone-control screen-on or press its power button. It goes on without this computer."
+        );
+    } else {
+        println!("{name}: the display is on, and the phone sleeps as usual.");
+    }
     Ok(())
 }
 

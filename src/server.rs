@@ -13,6 +13,7 @@ use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 
 use crate::{
+    android_awake::Display,
     devices::{self, Phones},
     error::Error,
     screen::{Direction, Screen},
@@ -146,6 +147,10 @@ struct PressButton {
 #[derive(Deserialize, JsonSchema)]
 struct SetDisplay {
     on: bool,
+    /// Android only, with on=false: keep it off, and the phone awake and unlocked, for as long as this session lasts.
+    /// Pressing the power button ends it. Only when the user asks for it
+    #[serde(default)]
+    indefinitely: bool,
     /// Id from list_devices; only needed with several phones
     device: Option<String>,
 }
@@ -324,11 +329,17 @@ impl PhoneControl {
     #[tool(
         description = "Turn the display off while the phone stays unlocked and keeps working, or back on. iPhones and \
                           iPads cannot turn it off, so they go to their lowest brightness. Every other tool still \
-                          works. It comes back by itself 5 minutes after the last action. Use it when the user asks \
-                          for it."
+                          works. It comes back by itself 5 minutes after the last action, unless indefinitely is \
+                          set. Use it when the user asks for it."
     )]
-    async fn set_display(&self, Parameters(SetDisplay { on, device }): Parameters<SetDisplay>) -> Answer {
-        let changed = async { self.phones.get(device.as_deref()).await?.set_display(on).await };
+    async fn set_display(&self, Parameters(request): Parameters<SetDisplay>) -> Answer {
+        let SetDisplay { on, indefinitely, device } = request;
+        let display = match (on, indefinitely) {
+            (true, _) => Display::On,
+            (false, false) => Display::Off,
+            (false, true) => Display::KeptOff,
+        };
+        let changed = async { self.phones.get(device.as_deref()).await?.set_display(display).await };
         changed.await.map(Into::into).map_err(|error: Error| error.to_string())
     }
 

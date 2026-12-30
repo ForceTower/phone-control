@@ -4,6 +4,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     android::{self, AndroidPhone},
+    android_awake::Display,
     error::{Error, Result},
     ios::{self, IPhone},
     screen::{Direction, Screen},
@@ -128,16 +129,23 @@ impl Phone {
         }
     }
 
-    pub async fn set_display(&self, on: bool) -> Result<&'static str> {
+    pub async fn set_display(&self, display: Display) -> Result<&'static str> {
         match self {
-            Self::Apple(phone) => phone.set_display(on).await?,
-            Self::Android(phone) => phone.set_display(on).await?,
+            Self::Apple(_) if display == Display::KeptOff => {
+                return Err(Error::Phone("Only Android phones can keep the display off indefinitely.".into()));
+            }
+            Self::Apple(phone) => phone.set_display(display == Display::On).await?,
+            Self::Android(phone) => phone.set_display(display).await?,
         }
-        Ok(match (self, on) {
-            (Self::Apple(_), true) => "The display is no longer dimmed.",
-            (Self::Apple(_), false) => "The display is at its lowest brightness. iOS cannot turn it off.",
-            (Self::Android(_), true) => "The display is on.",
-            (Self::Android(_), false) => "The display is off, and the phone is still unlocked.",
+        Ok(match (self, display) {
+            (Self::Apple(_), Display::On) => "The display is no longer dimmed.",
+            (Self::Apple(_), _) => "The display is at its lowest brightness. iOS cannot turn it off.",
+            (Self::Android(_), Display::On) => "The display is on.",
+            (Self::Android(_), Display::Off) => "The display is off, and the phone is still unlocked.",
+            (Self::Android(_), Display::KeptOff) => {
+                "The display is off, and the phone stays awake and unlocked until it is turned on again, its power \
+                 button is pressed or this session ends."
+            }
         })
     }
 
