@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import plistlib
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar, TypeVar
@@ -30,6 +31,8 @@ from phone_control.ios_panel import Panel
 from phone_control.ios_screen import parse_screen
 from phone_control.picture import scaled_jpeg
 from phone_control.screen import SCROLL_STROKES, PhoneError, Screen
+
+BROWSER = "com.apple.mobilesafari"
 
 CONSUMER_PAGE = 0x0C
 BUTTONS = {"home": 0x40, "lock": 0x30, "volume_up": 0xE9, "volume_down": 0xEA}
@@ -132,11 +135,10 @@ class IPhone:
 
         await self._run(operation)
 
-    async def launch_app(self, app: str, restart: bool) -> Screen:
+    async def launch_app(self, app: str, restart: bool, options: dict[str, str], arguments: list[str]) -> Screen:
         async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
-            async with AppServiceService(rsd) as apps:
-                launched = await apps.launch_application(app, kill_existing=restart)
-            pid = launched["processToken"]["processIdentifier"]
+            # A running app never sees new options, so they need a fresh start.
+            pid = await _launch(rsd, app, restart or bool(options or arguments), options, arguments)
             for _ in range(LAUNCH_READS):
                 screen = await _settled_screen(rsd)
                 if screen.pid in (pid, None):
@@ -144,6 +146,22 @@ class IPhone:
             await _raise_if_exited(rsd, pid, app)
             raise PhoneError(
                 f"{app} was started but is not in front. The iPhone may be locked, or something else is on top. "
+                f"The screen now:\n{screen.describe()}"
+            )
+
+        return await self._run(operation)
+
+    async def open_link(self, link: str, app: str | None) -> Screen:
+        async def operation(rsd: RemoteServiceDiscoveryService) -> Screen:
+            pid = await _launch(rsd, app or BROWSER, link=link)
+            for _ in range(LAUNCH_READS):
+                screen = await _settled_screen(rsd)
+                # The link may hand over to another app, but a system screen means it did not open.
+                if screen.app or screen.pid in (pid, None):
+                    return screen
+            await _raise_if_exited(rsd, pid, app or BROWSER)
+            raise PhoneError(
+                f"The link did not open. The device may be locked, or asking for confirmation. "
                 f"The screen now:\n{screen.describe()}"
             )
 
@@ -200,6 +218,35 @@ class IPhone:
         if tunnel is not None:
             with contextlib.suppress(Exception):
                 await tunnel.aclose()
+
+
+async def _launch(
+    rsd: RemoteServiceDiscoveryService,
+    app: str,
+    restart: bool = False,
+    options: dict[str, str] | None = None,
+    arguments: list[str] | None = None,
+    link: str | None = None,
+) -> int:
+    # pymobiledevice3 has a call for this, but it cannot pass a link.
+    request = {
+        "applicationSpecifier": {"bundleIdentifier": {"_0": app}},
+        "options": {
+            "arguments": arguments or [],
+            "environmentVariables": options or {},
+            "standardIOUsesPseudoterminals": True,
+            "startStopped": False,
+            "terminateExisting": restart,
+            "user": {"shortName": "mobile"},
+            "platformSpecificOptions": plistlib.dumps({}),
+        },
+        "standardIOIdentifiers": {},
+    }
+    if link is not None:
+        request["options"]["payloadURL"] = {"relative": link}
+    async with AppServiceService(rsd) as apps:
+        launched = await apps.invoke("com.apple.coredevice.feature.launchapplication", request)
+    return launched["processToken"]["processIdentifier"]
 
 
 async def _read_screen(rsd: RemoteServiceDiscoveryService) -> Screen:

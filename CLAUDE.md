@@ -49,6 +49,7 @@ Everything is in `phone_control/`.
 - To test orientations, use `xcrun devicectl device orientation set`, with rotation unlocked. The screen can take seconds to turn, so wait for the panel's `turn` to change.
 - Text is pasted because key codes follow the phone's keyboard layout and break accents.
 - Touches are fire-and-forget. A dropped one raises nothing, so check the screen afterwards. iOS swallows taps right next to a floating bar, even at the tap point it reports; scroll the element clear of it.
+- `_launch` builds the launch request itself because pymobiledevice3 cannot pass a link. The link goes in `payloadURL` as `{"relative": link}`; other shapes are rejected or ignored.
 - Launching an app succeeds even when the phone is locked, so `launch_app` checks that the pid it started is the one on screen.
 - Reading the screen runs the app's accessibility code and can crash it, and the tree still arrives looking normal. `_read_screen` therefore checks that the app's pid is still running. If that check itself fails, the read must still succeed.
 

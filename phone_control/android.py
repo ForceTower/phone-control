@@ -119,7 +119,10 @@ class AndroidPhone:
         async with self._lock:
             await self._shell(f"input keyevent {BUTTONS[name]}")
 
-    async def launch_app(self, app: str, restart: bool) -> Screen:
+    async def launch_app(self, app: str, restart: bool, options: dict[str, str], arguments: list[str]) -> Screen:
+        if arguments:
+            raise PhoneError("Android apps take no launch arguments. Use options instead.")
+
         async def action() -> None:
             query = "cmd package resolve-activity --brief -a android.intent.action.MAIN"
             answer = await self._shell(f"{query} -c android.intent.category.LAUNCHER {shlex.quote(app)}")
@@ -127,13 +130,25 @@ class AndroidPhone:
             if "/" not in activity:
                 raise PhoneError(f'"{app}" is not installed or cannot be opened. Use list_apps to find its id.')
             # Another app's screen can sit on top of this one's task and survive a force stop.
-            fresh = "-S --activity-clear-task " if restart else ""
-            await self._shell(f"am start -W {fresh}-n {shlex.quote(activity)}")
+            # A running app may ignore new options, so they need a fresh start.
+            fresh = "-S --activity-clear-task " if restart or options else ""
+            extras = "".join(f" --es {shlex.quote(name)} {shlex.quote(value)}" for name, value in options.items())
+            await self._start(f"{fresh}-n {shlex.quote(activity)}{extras}")
 
-        screen = await self._perform(action)
+        return await self._opened(await self._perform(action), app)
+
+    async def open_link(self, link: str, app: str | None) -> Screen:
+        target = f" -p {shlex.quote(app)}" if app else ""
+        action = f"-a android.intent.action.VIEW -d {shlex.quote(link)}{target}"
+        return await self._opened(await self._perform(lambda: self._start(action)), app)
+
+    async def _start(self, intent: str) -> None:
+        await self._shell(f"am start -W {intent}")
+
+    async def _opened(self, screen: Screen, app: str | None) -> Screen:
         # An app may open another app's screen, so a different package alone is not a failure.
         if screen.app != app and await self._is_locked():
-            raise PhoneError(f"{app} was started but is not in front, because the phone is locked or its screen is off.")
+            raise PhoneError(f"{app or 'It'} was opened but is not in front, because the phone is locked or its screen is off.")
         return screen
 
     async def list_apps(self) -> dict[str, str]:

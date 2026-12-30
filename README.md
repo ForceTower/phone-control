@@ -27,7 +27,9 @@ claude mcp add --scope user phone-control -- "$PWD/.venv/bin/phone-control"
 | `scroll`, `drag` | Scrolls, or drags between two positions. Dragging from the top or bottom edge does system swipes, such as going Home |
 | `type_text` | Types into the focused field, accents included |
 | `press_button` | Home, lock, volume, and back on Android |
-| `launch_app`, `list_apps` | Opens an app, or lists the installed ones |
+| `wait_for` | Waits until an element appears or disappears, up to a timeout |
+| `launch_app`, `list_apps` | Opens an app, or lists the installed ones. `options` passes iOS environment variables or Android string extras to a debug build, and `arguments` passes iOS launch arguments |
+| `open_link` | Opens a web page or deep link. On iOS a deep link also needs its app's bundle id |
 
 With one phone connected, tools use it automatically. With several, pass `device`.
 
