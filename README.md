@@ -79,7 +79,7 @@ iPhones and iPads can only be dimmed, as no way to turn off their display withou
 | Job | iPhone and iPad | Android |
 |---|---|---|
 | Connection | A tunnel inside the server over USB or Wi-Fi, from [idevice](https://github.com/jkcoxson/idevice) | `adb`, over USB or wireless debugging |
-| Reading the screen | `axAuditDaemon.remoteAXService` | `uiautomator dump` |
+| Reading the screen | `axAuditDaemon.remoteAXService` | The classes behind `uiautomator dump` |
 | Touches and buttons | `coredevice.hid.indigo` | `input` |
 | Typing | Clipboard, then ⌘V from a virtual keyboard | `input text`, or clipboard and paste for text beyond ASCII |
 | Screenshots | `coredevice.screencaptureservice` | `screencap` |
@@ -91,7 +91,7 @@ iPhones and iPads can only be dimmed, as no way to turn off their display withou
 - There are no two-finger gestures, such as pinch.
 - Unplugging in the middle of an action can make that action fail. The next one uses Wi-Fi.
 - **iPhone and iPad:** rely on private Apple services, so an iOS update can break this. Typing interrupts the camera. The contents of Home Screen widgets are not listed; use `screenshot`.
-- **Android:** a screen that never stops animating may not be readable; use `screenshot`. Reading the screen fails while a UI test is running on the phone.
+- **Android:** on a screen that never stops changing, reading takes a few seconds longer and may be slightly out of date. Reading the screen fails while a UI test is running on the phone.
 
 ## Development
 

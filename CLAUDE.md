@@ -37,6 +37,7 @@ Everything is in `src/`.
 - **Never touch the network unless a device is paired.** Searching it makes macOS ask the user for permission, so `phone-control pair` is what turns Wi-Fi on.
 - **Never repeat an action by itself after a lost connection.** It may have gone through, and repeating it could send something twice.
 - **Never describe the screen of a sleeping device.** Android still returns what it last showed, which looks like a normal screen. Reads fail with `ASLEEP`, and set `is_locked` when the device is locked.
+- **Never report an action that worked as failed.** An agent would repeat it. When only the read after it fails, return `Screen::unread`. A read that has to come before the action uses `Error::before_action`.
 - **Drop covered elements.** Tapping their position would hit whatever is on top.
 - Use `Error::Phone` for anything the agent should read as it is. `Error::Connection` also drops the iPhone connection, so the next call opens a new one.
 - Positions are in points (dp on Android), and match pixels in the screenshot.
@@ -77,6 +78,7 @@ Everything is in `src/`.
 - A computer allowed to debug over USB is also accepted over wireless debugging, so there is no pairing code.
 - `adb` connects by itself to a phone it already knew once wireless debugging is on, as `adb-<serial>-…._adb-tls-connect._tcp`. `pair` closes that connection.
 - A phone that is new to this computer is `unauthorized` until its prompt is accepted, and must not be reported as not connected. To test this without a phone, put a script named `adb` that prints such a device first on the `PATH`.
+- `ReadScreen.java` reads the screen, because `uiautomator dump` waits 10 seconds for it to stop changing and then gives up. A running stopwatch reproduces that. `uiautomator dump` is only the fallback.
 - Labels usually sit in children of the clickable node, so `android_screen.rs` merges them into it.
 - `input text` crashes on anything beyond ASCII and turns `%s` into a space. Other text goes through the clipboard, using `helper.jar`, run with `app_process` from `/data/local/tmp`.
 - `android_awake.rs` keeps one `KeepAwake` helper running per phone. It holds a wake lock, since scrcpy's `-w` only works while charging, and does all the timing itself, so the phone recovers even if the server is killed.

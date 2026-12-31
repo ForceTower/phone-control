@@ -23,6 +23,8 @@ pub struct Screen {
     pub complete: bool,
     pub pid: Option<u32>,
     pub is_locked: bool,
+    // Set instead of the rest when an action worked but the read after it did not.
+    pub unread: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +67,9 @@ impl fmt::Display for Element {
 
 impl fmt::Display for Screen {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(problem) = &self.unread {
+            return write!(formatter, "The action was done, so do not repeat it. {problem}");
+        }
         if self.app.is_empty() {
             formatter.write_str("App: none, this is a system screen such as the Home Screen")?;
         } else {
@@ -74,7 +79,7 @@ impl fmt::Display for Screen {
             formatter.write_str("\nThe device is locked. Ask the user to unlock it.")?;
         }
         if !self.complete {
-            formatter.write_str("\nThe screen was still changing, so identifiers may be missing.")?;
+            formatter.write_str("\nThe screen was still changing, so parts may be missing or out of date.")?;
         }
         if self.elements.is_empty() {
             formatter.write_str("\nNo accessible elements. Take a screenshot to see what is on screen.")?;
@@ -90,6 +95,10 @@ impl fmt::Display for Screen {
 }
 
 impl Screen {
+    pub fn unread(error: &Error) -> Self {
+        Self { unread: Some(error.to_string()), ..Self::default() }
+    }
+
     pub fn find(&self, target: &str) -> Vec<&Element> {
         let wanted = target.to_lowercase();
         let label = |element: &Element| element.label.to_lowercase();
@@ -145,6 +154,14 @@ mod tests {
 
     fn screen(elements: Vec<Element>) -> Screen {
         Screen { app: "Settings".into(), elements, complete: true, ..Screen::default() }
+    }
+
+    #[test]
+    fn tells_a_failed_read_from_a_failed_action() {
+        let failure = || Error::Unreadable("It was busy.".into());
+        let after = Screen::unread(&failure()).to_string();
+        assert!(after.starts_with("The action was done") && after.contains("It was busy."));
+        assert!(failure().before_action().to_string().starts_with("Nothing was done yet."));
     }
 
     #[test]

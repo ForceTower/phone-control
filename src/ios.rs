@@ -211,7 +211,7 @@ impl IPhone {
     pub async fn tap(&self, target: String, hold: Duration, times: u32) -> Result<Screen> {
         self.run(move |phone| {
             Box::pin(async move {
-                let point = phone.read_screen().await?.pick(&target)?.point;
+                let point = phone.read_screen().await.map_err(Error::before_action)?.pick(&target)?.point;
                 phone.tap(point, hold, times).await?;
                 phone.settled_screen().await
             })
@@ -550,7 +550,10 @@ impl Connection {
 
     async fn settled_screen(&mut self) -> Result<Screen> {
         sleep(SETTLE_AFTER_INPUT).await;
-        self.read_screen().await
+        match self.read_screen().await {
+            Err(error @ Error::Unreadable(_)) => Ok(Screen::unread(&error)),
+            result => result,
+        }
     }
 
     async fn read_screen(&mut self) -> Result<Screen> {
@@ -578,7 +581,7 @@ impl Connection {
         let screen = self.fetch_screen_within(READ_PATIENCE).await;
         let is_stuck = match &screen {
             Ok(screen) => !screen.complete,
-            Err(error) => matches!(error, Error::Phone(_)),
+            Err(error) => matches!(error, Error::Unreadable(_)),
         };
         if !is_stuck || STOPPING.is_cancelled() {
             return screen;

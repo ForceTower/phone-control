@@ -73,9 +73,7 @@ impl Accessibility {
                 latest = Some(screen);
             }
         }
-        latest.ok_or_else(|| {
-            Error::Phone("The device sent no accessibility information. Take a screenshot instead.".into())
-        })
+        latest.ok_or_else(|| Error::Unreadable("The device sent no accessibility information.".into()))
     }
 
     async fn ask(&mut self, wanted: bool) -> Result<()> {

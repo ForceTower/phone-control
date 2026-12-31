@@ -37,7 +37,6 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const SCROLL_DURATION: Duration = Duration::from_millis(400);
 const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(300);
 const PASTE_SETTLE: Duration = Duration::from_millis(500);
-const READ_ATTEMPTS: usize = 3;
 const PAIR_PATIENCE: Duration = Duration::from_secs(30);
 const CONNECT_PATIENCE: Duration = Duration::from_secs(15);
 
@@ -240,7 +239,8 @@ impl AndroidPhone {
 
     pub async fn read_screen(&self) -> Result<Screen> {
         let action = self.begin().await?;
-        self.read_checked(action).await
+        let screen = self.read().await?;
+        self.check_crash(action, screen).await
     }
 
     pub async fn screenshot(&self) -> Result<Vec<u8>> {
@@ -253,7 +253,7 @@ impl AndroidPhone {
 
     pub async fn tap(&self, target: &str, hold: Duration, times: usize) -> Result<Screen> {
         let action = self.begin().await?;
-        let point = self.read().await?.pick(target)?.point;
+        let point = self.read().await.map_err(Error::before_action)?.pick(target)?.point;
         self.swipe(point, point, hold, times).await?;
         self.finish(action).await
     }
@@ -410,12 +410,18 @@ impl AndroidPhone {
 
     async fn finish(&self, action: Action<'_>) -> Result<Screen> {
         sleep(SETTLE_AFTER_INPUT).await;
-        self.read_checked(action).await
+        let screen = match self.read().await {
+            // Input does nothing on a sleeping phone, so this one is a failure.
+            Err(Error::Phone(message)) if message == ASLEEP => return Err(Error::Phone(message)),
+            Err(error) => Screen::unread(&error),
+            Ok(screen) => screen,
+        };
+        self.check_crash(action, screen).await
     }
 
-    async fn read_checked(&self, action: Action<'_>) -> Result<Screen> {
-        let screen = self.read().await?;
-        let log = self.shell(&format!("logcat -b crash -d -v raw -T {}", action.started)).await?;
+    async fn check_crash(&self, action: Action<'_>, screen: Screen) -> Result<Screen> {
+        // A failed check must not hide that the action worked.
+        let log = self.shell(&format!("logcat -b crash -d -v raw -T {}", action.started)).await.unwrap_or_default();
         match describe_logcat(&log) {
             Some(crash) => Err(Error::Phone(format!("{crash}\n\nThe screen now:\n{screen}"))),
             None => Ok(screen),
@@ -445,16 +451,20 @@ impl AndroidPhone {
 
     async fn dump(&self) -> Result<Screen> {
         let scale = self.scale().await?;
-        let mut output = String::new();
-        for _ in 0..READ_ATTEMPTS {
-            let dump = self.adb(&["exec-out", "uiautomator dump /dev/tty"], &[]).await?;
-            output = String::from_utf8_lossy(&dump).into_owned();
-            if let Some(screen) = parse_dump(&output, scale) {
-                return Ok(screen);
-            }
+        let read = format!("CLASSPATH={HELPER}:/system/framework/uiautomator.jar app_process /system/bin ReadScreen");
+        if self.install_helper().await.is_ok()
+            && let Ok(output) = self.shell(&read).await
+            && let Some(screen) = parse_dump(&output, scale)
+        {
+            return Ok(Screen { complete: output.trim_end().ends_with("screen:still"), ..screen });
         }
-        let detail: String = output.trim().chars().take(300).collect();
-        Err(Error::Phone(format!("The screen could not be read, so take a screenshot instead. Android said: {detail}")))
+        // Slower, and it gives up on a screen that never stops changing.
+        let output = self.adb(&["exec-out", "uiautomator dump /dev/tty"], &[]).await?;
+        let output = String::from_utf8_lossy(&output);
+        parse_dump(&output, scale).ok_or_else(|| {
+            let detail: String = output.trim().chars().take(300).collect();
+            Error::Unreadable(format!("Android said: {detail}"))
+        })
     }
 
     async fn state(&self) -> Result<State> {
