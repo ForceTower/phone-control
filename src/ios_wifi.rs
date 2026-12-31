@@ -78,11 +78,11 @@ pub fn start_watching() {
 }
 
 pub async fn pair(udid: &str, name: &str, provider: &dyn IdeviceProvider) -> Result<()> {
+    let folder = folder().ok_or_else(|| Error::Phone("The home folder could not be found.".into()))?;
     let mut client = RemotePairingLockdownService::connect(provider).await?.into_client(HOST)?;
-    let mut keys = RpPairingFile::generate(HOST);
+    let mut keys = RpPairingFile::generate(&computer_id(&folder)?);
     // The cable is already trusted, so the device never asks for this code.
     client.connect(&mut keys, async || "000000".into()).await?;
-    let folder = folder().ok_or_else(|| Error::Phone("The home folder could not be found.".into()))?;
     Ok(write_pairing(&folder, &Pairing { udid: udid.into(), name: name.into(), keys })?)
 }
 
@@ -243,6 +243,20 @@ async fn first_success<T: 'static>(mut attempts: JoinSet<Option<T>>) -> Option<T
     None
 }
 
+// A device keeps one key per computer id, so two computers with the same id would lock each other out.
+fn computer_id(folder: &Path) -> std::io::Result<String> {
+    let path = folder.join("computer-id");
+    if let Ok(saved) = fs::read_to_string(&path)
+        && !saved.trim().is_empty()
+    {
+        return Ok(saved.trim().into());
+    }
+    let id = format!("{HOST}-{}", uuid::Uuid::new_v4());
+    create_private(folder)?;
+    fs::write(path, &id)?;
+    Ok(id)
+}
+
 fn pairing_path(folder: &Path, udid: &str) -> PathBuf {
     folder.join(format!("{udid}.plist"))
 }
@@ -308,9 +322,25 @@ mod tests {
         Sighting { identifier: "service".into(), tag, name, addresses: HashSet::from([address(port)]) }
     }
 
+    fn temporary_folder() -> PathBuf {
+        env::temp_dir().join(format!("phone-control-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn each_computer_keeps_its_own_id() {
+        let folders = [temporary_folder(), temporary_folder()];
+        let [first, again, other] = [0, 0, 1].map(|at| computer_id(&folders[at]).unwrap());
+        for folder in folders {
+            fs::remove_dir_all(folder).unwrap();
+        }
+        assert_eq!(first, again);
+        assert_ne!(first, other);
+        assert_ne!(RpPairingFile::generate(&first).identifier, RpPairingFile::generate(&other).identifier);
+    }
+
     #[test]
     fn keys_are_kept_private_and_can_be_read_back() {
-        let folder = env::temp_dir().join(format!("phone-control-test-{}", uuid::Uuid::new_v4()));
+        let folder = temporary_folder();
         write_pairing(&folder, &pairing()).unwrap();
         write_pairing(&folder, &pairing()).unwrap();
 

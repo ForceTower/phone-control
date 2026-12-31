@@ -46,6 +46,7 @@ Everything is in `src/`.
 - **Always say goodbye to `remoteAXService`.** Every `clientNeedsAccessibility: YES` needs a `NO` that the phone answers by hanging up, including on errors, cancellation and SIGTERM. Otherwise the phone keeps rebuilding the tree and its UI stutters until `axauditd` exits.
 - **Run device work through `IPhone::run`.** It takes the lock, keeps a cancelled request from stopping a gesture halfway, applies the timeout and drops the connection after a failure. `ios::finish` waits for it at shutdown.
 - `Connection::open` prefers USB, and `IPhone::run` goes back to it once the cable is in again.
+- **Pair with this computer's own id.** A device keeps one key per id, so a shared one lets a second computer lock out the first. `computer_id` creates it once. To imitate a second computer, run `pair` with another `HOME`.
 - Finding a phone right after it is unplugged is the hard part. Our own mDNS search took over 20 seconds, while macOS already knew the new address, so `ios_wifi.rs` also looks the device up by its `.local` name.
 - **Wait before touching.** The phone registers a virtual touchscreen for every new touch connection, which took up to a quarter of a second, and silently drops touches until then. `touchscreen` does the waiting.
 - `stay_awake` connects a virtual touchscreen every 20 seconds, which restarts the auto-lock timer without touching anything. The `assertion_agent` service does not work for this: it accepts `PreventUserIdleSystemSleep`, but the screen still locks, and it refuses every display assertion.

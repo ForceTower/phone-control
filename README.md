@@ -33,6 +33,8 @@ From then on the cable is used when it is plugged in, and Wi-Fi when it is not. 
 
 - **iPhone and iPad:** pairing saves a key for each device in `~/Library/Application Support/phone-control`, readable only by you. Anyone who gets that key and is on your network can control the device.
 - **Android:** needs Android 11 or later. Pairing turns on wireless debugging if it is off, which the phone may ask you to allow. Only computers you allowed to debug the phone can connect. If Android turns wireless debugging off again, run `phone-control pair` once more.
+Several computers can pair with the same device. Run `phone-control pair` on each.
+
 `phone-control unpair` deletes the keys and stops using Wi-Fi, but leaves wireless debugging on. Without pairing, `phone-control` does not look for devices on the network.
 
 ## Tools
